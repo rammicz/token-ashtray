@@ -142,10 +142,14 @@ impl Credentials {
             .path
             .as_ref()
             .ok_or_else(|| ProviderError::error("Refresh has no credential file"))?;
-        if fs::read(path).ok().as_deref() != Some(self.original.as_slice()) {
-            return Err(ProviderError::error(
-                "CLI login changed while refreshing; refusing to overwrite it. Refresh again.",
-            ));
+        match fs::read(path) {
+            Ok(bytes) if bytes == self.original => {}
+            Err(error) if crate::fsutil::held_by_another_handle(&error) => {}
+            _ => {
+                return Err(ProviderError::error(
+                    "CLI login changed while refreshing; refusing to overwrite it. Refresh again.",
+                ));
+            }
         }
         let encoded = serde_json::to_vec_pretty(&self.document)
             .map_err(|_| ProviderError::error("Could not encode refreshed login"))?;
@@ -260,7 +264,14 @@ mod tests {
 #[cfg(all(test, windows))]
 mod open_target_tests {
     use super::*;
-    use std::io::Read;
+    use std::{io::Read, os::windows::fs::OpenOptionsExt, time::Duration};
+
+    const TEST_DESC: Descriptor = Descriptor {
+        id: "test",
+        name: "Test",
+        link: "",
+        login: "Log in",
+    };
 
     #[test]
     fn refresh_replaces_login_while_a_reader_holds_it_open() {
@@ -268,13 +279,7 @@ mod open_target_tests {
         let path = dir.path().join("auth.json");
         let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
         fs::write(&path, old).unwrap();
-        let descriptor = Descriptor {
-            id: "test",
-            name: "Test",
-            link: "",
-            login: "Log in",
-        };
-        let mut credentials = Credentials::load(path.clone(), descriptor, vec![]).unwrap();
+        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
         let mut reader = fs::File::open(&path).unwrap();
         credentials
             .apply_refresh(&json!({"access_token":"rotated"}), false)
@@ -285,6 +290,64 @@ mod open_target_tests {
         let mut held = Vec::new();
         reader.read_to_end(&mut held).unwrap();
         assert_eq!(held, old);
+        assert_eq!(crate::fsutil::file_names(dir.path()), ["auth.json"]);
+    }
+
+    #[test]
+    fn refresh_waits_out_a_brief_exclusive_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
+        fs::write(&path, old).unwrap();
+        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
+        // share_mode(0): denies read, write and delete until the holder closes it.
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(holder);
+        });
+        credentials
+            .apply_refresh(&json!({"access_token":"rotated"}), false)
+            .unwrap();
+        release.join().unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["access_token"], "rotated");
+        assert_eq!(saved["refresh_token"], "keep");
+        assert_eq!(crate::fsutil::file_names(dir.path()), ["auth.json"]);
+    }
+
+    #[test]
+    fn refresh_refuses_overwrite_when_brief_holder_changes_login() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
+        let cli_updated = br#"{"access_token":"cli_fresh","refresh_token":"cli_keep"}"#;
+        fs::write(&path, old).unwrap();
+        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
+        let mut holder = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let update_and_release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            holder.set_len(0).unwrap();
+            holder.write_all(cli_updated).unwrap();
+            holder.sync_all().unwrap();
+            drop(holder);
+        });
+        let err = credentials
+            .apply_refresh(&json!({"access_token":"rotated"}), false)
+            .unwrap_err();
+        update_and_release.join().unwrap();
+        assert!(err.message.contains("CLI login changed"), "{}", err.message);
+        assert_eq!(fs::read(&path).unwrap(), cli_updated);
         assert_eq!(crate::fsutil::file_names(dir.path()), ["auth.json"]);
     }
 }

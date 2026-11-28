@@ -66,6 +66,12 @@ pub(crate) fn replace_atomically(
     Ok(())
 }
 
+/// Renames `from` over `to`, retrying briefly on Windows while another
+/// handle holds either path without delete sharing.
+pub(crate) fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    retry_while_held(|| fs::rename(from, to), std::thread::sleep)
+}
+
 /// Runs `attempt` until it succeeds, fails for another reason, or the
 /// waiting budget is spent.
 fn retry_while_held(

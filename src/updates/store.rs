@@ -348,9 +348,9 @@ impl Staging {
 
     /// Moves the verified download into place and returns its path.
     pub(super) fn commit(mut self) -> io::Result<PathBuf> {
-        let path = self.path.take().expect("staging commits once");
-        fs::rename(&self.partial, &path)?;
-        Ok(path)
+        let path = self.path.as_ref().expect("staging commits once");
+        crate::fsutil::rename_retrying(&self.partial, path)?;
+        Ok(self.path.take().expect("staging commits once"))
     }
 }
 
@@ -366,6 +366,21 @@ impl Drop for Staging {
 #[cfg(all(test, windows))]
 mod open_target_tests {
     use super::*;
+    use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+
+    const SHARE_READ: u32 = 0x1;
+
+    fn sample_record() -> ArtifactRecord {
+        ArtifactRecord {
+            target: Target::WindowsX86_64,
+            version: Version::parse("0.3.1").unwrap(),
+            filename: "token-ashtray-setup-0.3.1-x86_64-pc-windows-msvc.exe".into(),
+            length: 3,
+            sha256: [0; 32],
+            app_sha256: [0; 32],
+            descriptor_sha256: [0; 32],
+        }
+    }
 
     #[test]
     fn journal_save_replaces_a_file_a_reader_holds_open() {
@@ -384,5 +399,95 @@ mod open_target_tests {
         };
         store.save_journal(&next).unwrap();
         assert_eq!(store.journal(), Some(next));
+    }
+
+    #[test]
+    fn staging_commit_waits_out_a_brief_exclusive_holder() {
+        let state = tempfile::tempdir().unwrap();
+        let staging_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(state.path(), staging_dir.path())
+            .unwrap()
+            .unwrap();
+        let record = sample_record();
+        let target = staging_dir.path().join(&record.filename);
+        fs::write(&target, b"old").unwrap();
+        let staging = store.stage(&record);
+        fs::write(staging.partial(), b"new").unwrap();
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(&target)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(holder);
+        });
+        let committed = staging.commit().unwrap();
+        release.join().unwrap();
+        assert_eq!(committed, target);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            crate::fsutil::file_names(staging_dir.path()),
+            [record.filename]
+        );
+    }
+
+    #[test]
+    fn staging_commit_waits_out_a_brief_holder_on_partial() {
+        let state = tempfile::tempdir().unwrap();
+        let staging_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(state.path(), staging_dir.path())
+            .unwrap()
+            .unwrap();
+        let record = sample_record();
+        let target = staging_dir.path().join(&record.filename);
+        let staging = store.stage(&record);
+        fs::write(staging.partial(), b"new").unwrap();
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(staging.partial())
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(holder);
+        });
+        let committed = staging.commit().unwrap();
+        release.join().unwrap();
+        assert_eq!(committed, target);
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            crate::fsutil::file_names(staging_dir.path()),
+            [record.filename]
+        );
+    }
+
+    #[test]
+    fn staging_commit_failure_keeps_existing_file_and_removes_partial() {
+        let state = tempfile::tempdir().unwrap();
+        let staging_dir = tempfile::tempdir().unwrap();
+        let store = Store::open(state.path(), staging_dir.path())
+            .unwrap()
+            .unwrap();
+        let record = sample_record();
+        let target = staging_dir.path().join(&record.filename);
+        fs::write(&target, b"old").unwrap();
+        let staging = store.stage(&record);
+        fs::write(staging.partial(), b"new").unwrap();
+        let _holder = OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(&target)
+            .unwrap();
+        let error = staging.commit().unwrap_err();
+        assert!(
+            crate::fsutil::held_by_another_handle(&error),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(
+            crate::fsutil::file_names(staging_dir.path()),
+            [record.filename]
+        );
     }
 }

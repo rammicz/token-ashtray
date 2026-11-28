@@ -898,7 +898,10 @@ impl AshtrayApp {
             )) {
                 Ok(()) => false,
                 Err(std::sync::mpsc::TrySendError::Full(_)) => true,
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    self.message = Some(save_failure_message(&"tray connection lost"));
+                    false
+                }
             };
         } else if let Err(error) = self.config.save() {
             self.message = Some(save_failure_message(&error));

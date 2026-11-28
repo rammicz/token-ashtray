@@ -436,6 +436,35 @@ fn host_save_failure_is_shown_in_the_board_message() {
 }
 
 #[test]
+fn disconnected_host_save_reports_failure_in_board_message() {
+    let (_dir, mut app, _ctx, _sender, messages) = tray_app();
+    app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
+    drop(messages);
+    app.persist();
+    assert_eq!(
+        app.message.as_deref(),
+        Some("Could not save board preferences: tray connection lost")
+    );
+    assert!(!app.preferences_save_pending);
+}
+
+#[test]
+fn standalone_save_failure_is_shown_in_the_board_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[board\n").unwrap();
+    let mut app = app(path);
+    app.persist();
+    assert!(
+        app.message
+            .as_deref()
+            .is_some_and(|message| message.starts_with("Could not save board preferences: ")),
+        "expected standalone save failure message, got {:?}",
+        app.message
+    );
+}
+
+#[test]
 fn tray_open_preserves_saved_geometry() {
     let (_dir, mut app, ctx, sender, _messages) = tray_app();
     sender.send(TrayAction::OpenBoard).unwrap();
