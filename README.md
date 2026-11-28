@@ -10,11 +10,11 @@ with one persistent board window that you can pin above other applications.
 
 ## Download and install
 
-Verified Linux and Windows packages are published on the GitHub Releases page,
-each with its SHA-256 checksum.
+Download the latest release from [GitHub Releases](https://github.com/rammicz/token-ashtray/releases/latest)
+and verify downloads against [`SHA256SUMS`](https://github.com/rammicz/token-ashtray/releases/latest/download/SHA256SUMS):
 
-- [Linux downloads — GitHub Releases](https://github.com/rammicz/token-ashtray/releases) · [Linux installation guide](INSTALL-LINUX.md)
-- [Windows downloads — GitHub Releases](https://github.com/rammicz/token-ashtray/releases) · [Windows installation guide](INSTALL-WINDOWS.md)
+- **Windows x64:** [`Token-Ashtray-Setup.exe`](https://github.com/rammicz/token-ashtray/releases/latest/download/Token-Ashtray-Setup.exe) (per-user graphical installer, no admin required) · [portable ZIP](https://github.com/rammicz/token-ashtray/releases/latest/download/token-ashtray-x86_64-pc-windows-msvc.zip) · [Windows installation guide](INSTALL-WINDOWS.md)
+- **Linux x86_64:** [`token-ashtray-setup-linux-x86_64`](https://github.com/rammicz/token-ashtray/releases/latest/download/token-ashtray-setup-linux-x86_64) (standalone graphical installer, Ubuntu 22.04+ / glibc 2.35+) · [portable ZIP](https://github.com/rammicz/token-ashtray/releases/latest/download/token-ashtray-x86_64-unknown-linux-gnu.zip) · [Linux installation guide](INSTALL-LINUX.md)
 
 <picture>
   <source media="(max-width: 600px)" srcset="assets/screenshots/token-ashtray-board-narrow.png">
@@ -124,9 +124,9 @@ anonymous HTTPS requests and downloads only signed, verified releases; GitHub
 sees the IP address, app version and platform. A verified update installs after
 Quit, and only into an installation made by the Windows graphical setup or the
 Linux per-user installation in `~/.local/opt/token-ashtray/`; other copies
-never update themselves. No release is signed yet, so current builds report
-that updates are unavailable and send no update request. Until then, update
-with the install guides' manual steps.
+never update themselves. Releases starting with `v0.3.0` embed the owner's
+Ed25519 trust root and publish a signed `token-ashtray-updates.json` manifest;
+manual updates via the install guides remain available anytime.
 
 ## Development
 
