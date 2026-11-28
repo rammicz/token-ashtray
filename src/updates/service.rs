@@ -20,15 +20,18 @@ use crate::platform::instance::Primary;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The trusted root policy this build ships with. No owner root has been
-/// verified and published yet (#50), so updates are unavailable until a
-/// build embeds one.
+/// The owner-verified production trust root (public keys only, 2-of-3 offline
+/// root threshold + 1-of-1 release key).
+#[cfg(not(feature = "qa-offline-update"))]
+const PRODUCTION_ROOT: &[u8] = include_bytes!("production-root-v1.json");
+
+/// The trusted root policy this build ships with.
 pub fn embedded_root() -> Option<RootPolicy> {
     // QA builds only (#52): the public test root, with offline checks.
     #[cfg(feature = "qa-offline-update")]
     return Some(super::qa::test_root());
     #[cfg(not(feature = "qa-offline-update"))]
-    None
+    Some(RootPolicy::from_json(PRODUCTION_ROOT).expect("embedded production root is valid"))
 }
 
 /// Why updates cannot run at all, as opposed to one check failing.

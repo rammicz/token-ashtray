@@ -104,10 +104,10 @@ fn opting_out_cancels_a_download_in_flight() {
 #[cfg(not(feature = "qa-offline-update"))]
 #[test]
 fn without_an_embedded_root_updates_are_unavailable_and_silent() {
-    assert!(embedded_root().is_none());
-    for config in [UpdaterConfig::production(), UpdaterConfig::inert()] {
-        assert!(matches!(config.ready(), Err(Unavailable::NoTrustRoot)));
-    }
+    assert!(matches!(
+        UpdaterConfig::inert().ready(),
+        Err(Unavailable::NoTrustRoot)
+    ));
     let dirs = tempfile::tempdir().unwrap();
     let server = feed(Duration::ZERO);
     let updater = start(config(&server, &dirs, None), true);
@@ -292,6 +292,13 @@ fn the_last_install_only_explains_the_matching_check_result() {
 
 #[cfg(not(feature = "qa-offline-update"))]
 #[test]
-fn release_builds_embed_no_release_root() {
-    assert!(embedded_root().is_none());
+fn release_builds_embed_production_root_not_test_root() {
+    let root = embedded_root().expect("production builds embed the owner trust root");
+    assert_eq!(root.version(), 1);
+    assert_eq!(
+        crate::updates::to_hex(&crate::updates::sha256(root.canonical_json())),
+        "e625211a6d4467b7c61b220ccadc737bd6d84d1d4959289e332b23cbbf9910e0"
+    );
+    let text = std::str::from_utf8(root.canonical_json()).unwrap();
+    assert!(!text.contains("04279c682d363f3f8dd4457c5d146448e8b57146c95c6e8b063c2efb2a03b974"));
 }
