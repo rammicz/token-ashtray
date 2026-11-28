@@ -266,6 +266,7 @@ mod open_target_tests {
     use super::*;
     use std::{io::Read, os::windows::fs::OpenOptionsExt, time::Duration};
 
+    const OLD_LOGIN: &[u8] = br#"{"access_token":"old","refresh_token":"keep"}"#;
     const TEST_DESC: Descriptor = Descriptor {
         id: "test",
         name: "Test",
@@ -273,13 +274,17 @@ mod open_target_tests {
         login: "Log in",
     };
 
-    #[test]
-    fn refresh_replaces_login_while_a_reader_holds_it_open() {
+    fn login_fixture() -> (tempfile::TempDir, PathBuf, Credentials) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
-        let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
-        fs::write(&path, old).unwrap();
-        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
+        fs::write(&path, OLD_LOGIN).unwrap();
+        let credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
+        (dir, path, credentials)
+    }
+
+    #[test]
+    fn refresh_replaces_login_while_a_reader_holds_it_open() {
+        let (dir, path, mut credentials) = login_fixture();
         let mut reader = fs::File::open(&path).unwrap();
         credentials
             .apply_refresh(&json!({"access_token":"rotated"}), false)
@@ -289,17 +294,13 @@ mod open_target_tests {
         assert_eq!(saved["refresh_token"], "keep");
         let mut held = Vec::new();
         reader.read_to_end(&mut held).unwrap();
-        assert_eq!(held, old);
+        assert_eq!(held, OLD_LOGIN);
         assert_eq!(crate::fsutil::file_names(dir.path()), ["auth.json"]);
     }
 
     #[test]
     fn refresh_waits_out_a_brief_exclusive_holder() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
-        fs::write(&path, old).unwrap();
-        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
+        let (dir, path, mut credentials) = login_fixture();
         // share_mode(0): denies read, write and delete until the holder closes it.
         let holder = fs::OpenOptions::new()
             .read(true)
@@ -323,12 +324,8 @@ mod open_target_tests {
     #[test]
     fn refresh_refuses_overwrite_when_brief_holder_changes_login() {
         use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        let old = br#"{"access_token":"old","refresh_token":"keep"}"#;
+        let (dir, path, mut credentials) = login_fixture();
         let cli_updated = br#"{"access_token":"cli_fresh","refresh_token":"cli_keep"}"#;
-        fs::write(&path, old).unwrap();
-        let mut credentials = Credentials::load(path.clone(), TEST_DESC, vec![]).unwrap();
         let mut holder = fs::OpenOptions::new()
             .read(true)
             .write(true)

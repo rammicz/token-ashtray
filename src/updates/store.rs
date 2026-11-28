@@ -401,8 +401,23 @@ mod open_target_tests {
         assert_eq!(store.journal(), Some(next));
     }
 
-    #[test]
-    fn staging_commit_waits_out_a_brief_exclusive_holder() {
+    fn exclusive_reader(path: &Path) -> File {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(path)
+            .unwrap()
+    }
+
+    fn staged_fixture(
+        existing: Option<&[u8]>,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        ArtifactRecord,
+        PathBuf,
+        Staging,
+    ) {
         let state = tempfile::tempdir().unwrap();
         let staging_dir = tempfile::tempdir().unwrap();
         let store = Store::open(state.path(), staging_dir.path())
@@ -410,14 +425,18 @@ mod open_target_tests {
             .unwrap();
         let record = sample_record();
         let target = staging_dir.path().join(&record.filename);
-        fs::write(&target, b"old").unwrap();
+        if let Some(bytes) = existing {
+            fs::write(&target, bytes).unwrap();
+        }
         let staging = store.stage(&record);
         fs::write(staging.partial(), b"new").unwrap();
-        let holder = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ)
-            .open(&target)
-            .unwrap();
+        (state, staging_dir, record, target, staging)
+    }
+
+    #[test]
+    fn staging_commit_waits_out_a_brief_exclusive_holder() {
+        let (_state, staging_dir, record, target, staging) = staged_fixture(Some(b"old"));
+        let holder = exclusive_reader(&target);
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(holder);
@@ -434,20 +453,8 @@ mod open_target_tests {
 
     #[test]
     fn staging_commit_waits_out_a_brief_holder_on_partial() {
-        let state = tempfile::tempdir().unwrap();
-        let staging_dir = tempfile::tempdir().unwrap();
-        let store = Store::open(state.path(), staging_dir.path())
-            .unwrap()
-            .unwrap();
-        let record = sample_record();
-        let target = staging_dir.path().join(&record.filename);
-        let staging = store.stage(&record);
-        fs::write(staging.partial(), b"new").unwrap();
-        let holder = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ)
-            .open(staging.partial())
-            .unwrap();
+        let (_state, staging_dir, record, target, staging) = staged_fixture(None);
+        let holder = exclusive_reader(staging.partial());
         let release = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(holder);
@@ -464,21 +471,8 @@ mod open_target_tests {
 
     #[test]
     fn staging_commit_failure_keeps_existing_file_and_removes_partial() {
-        let state = tempfile::tempdir().unwrap();
-        let staging_dir = tempfile::tempdir().unwrap();
-        let store = Store::open(state.path(), staging_dir.path())
-            .unwrap()
-            .unwrap();
-        let record = sample_record();
-        let target = staging_dir.path().join(&record.filename);
-        fs::write(&target, b"old").unwrap();
-        let staging = store.stage(&record);
-        fs::write(staging.partial(), b"new").unwrap();
-        let _holder = OpenOptions::new()
-            .read(true)
-            .share_mode(SHARE_READ)
-            .open(&target)
-            .unwrap();
+        let (_state, staging_dir, record, target, staging) = staged_fixture(Some(b"old"));
+        let _holder = exclusive_reader(&target);
         let error = staging.commit().unwrap_err();
         assert!(
             crate::fsutil::held_by_another_handle(&error),
