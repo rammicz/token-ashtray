@@ -31,7 +31,6 @@ pub struct Tray {
     actions: mpsc::Receiver<TrayAction>,
     snapshot: SharedTraySnapshot,
     autostart: CheckMenuItem,
-    icon_size: u32,
 }
 impl Tray {
     pub fn new(context: Context, snapshot: SharedTraySnapshot) -> Result<Self, String> {
@@ -109,7 +108,6 @@ impl Tray {
             actions,
             snapshot,
             autostart,
-            icon_size,
         })
     }
     pub fn poll(&self) -> TrayAction {
@@ -118,11 +116,6 @@ impl Tray {
     pub fn sync(&self) {
         self.autostart.set_checked(autostart_enabled());
         if let Ok(snapshot) = self.snapshot.read() {
-            let size = self.icon_size;
-            let _ = self.icon.set_icon(Some(
-                Icon::from_rgba(ashtray_rgba(size, snapshot.primary_remaining), size, size)
-                    .expect("icon pixels are valid"),
-            ));
             let tip = format!("Token Ashtray\n{}", snapshot.description());
             let _ = self.icon.set_tooltip(Some(&tip));
         }
