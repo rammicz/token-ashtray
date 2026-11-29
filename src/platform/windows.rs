@@ -10,17 +10,28 @@ use tray_icon::{
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+    UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON},
 };
 use windows_sys::core::BOOL;
 use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
 pub const PIN_UNSUPPORTED_EXPLANATION: &str = "Always-on-top is available on this Windows session.";
+fn tray_icon_size() -> u32 {
+    let metric = unsafe { GetSystemMetrics(SM_CXSMICON) };
+    if (16..=64).contains(&metric) {
+        metric as u32
+    } else {
+        32
+    }
+}
+
 pub struct Tray {
     icon: TrayIcon,
     _ids: Vec<MenuId>,
     actions: mpsc::Receiver<TrayAction>,
     snapshot: SharedTraySnapshot,
     autostart: CheckMenuItem,
+    icon_size: u32,
 }
 impl Tray {
     pub fn new(context: Context, snapshot: SharedTraySnapshot) -> Result<Self, String> {
@@ -45,10 +56,14 @@ impl Tray {
             &quit,
         ])
         .map_err(|e| e.to_string())?;
+        let icon_size = tray_icon_size();
         let icon = TrayIconBuilder::new()
             .with_tooltip("Token Ashtray — loading provider data")
             .with_menu(Box::new(menu))
-            .with_icon(Icon::from_rgba(ashtray_rgba(32, None), 32, 32).map_err(|e| e.to_string())?)
+            .with_icon(
+                Icon::from_rgba(ashtray_rgba(icon_size, None), icon_size, icon_size)
+                    .map_err(|e| e.to_string())?,
+            )
             .build()
             .map_err(|e| e.to_string())?;
         let (sender, actions) = mpsc::channel();
@@ -94,6 +109,7 @@ impl Tray {
             actions,
             snapshot,
             autostart,
+            icon_size,
         })
     }
     pub fn poll(&self) -> TrayAction {
@@ -102,8 +118,9 @@ impl Tray {
     pub fn sync(&self) {
         self.autostart.set_checked(autostart_enabled());
         if let Ok(snapshot) = self.snapshot.read() {
+            let size = self.icon_size;
             let _ = self.icon.set_icon(Some(
-                Icon::from_rgba(ashtray_rgba(32, snapshot.primary_remaining), 32, 32)
+                Icon::from_rgba(ashtray_rgba(size, snapshot.primary_remaining), size, size)
                     .expect("icon pixels are valid"),
             ));
             let tip = format!("Token Ashtray\n{}", snapshot.description());
