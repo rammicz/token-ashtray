@@ -435,12 +435,7 @@ fn host_save_failure_is_shown_in_the_board_message() {
     assert_eq!(*failure.lock().unwrap(), None, "each failure is shown once");
 }
 
-#[test]
-fn disconnected_host_save_reports_failure_in_board_message() {
-    let (_dir, mut app, _ctx, _sender, messages) = tray_app();
-    app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
-    drop(messages);
-    app.persist();
+fn assert_save_reported_lost(app: &AshtrayApp) {
     assert_eq!(
         app.message.as_deref(),
         Some("Could not save board preferences: tray connection lost")
@@ -449,19 +444,22 @@ fn disconnected_host_save_reports_failure_in_board_message() {
 }
 
 #[test]
-fn save_after_host_stdin_eof_reports_failure_instead_of_queueing() {
+fn disconnected_host_save_reports_failure_in_board_message() {
     let (_dir, mut app, _ctx, _sender, messages) = tray_app();
     app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
-    app.connection
-        .as_ref()
-        .unwrap()
-        .mark_disconnected_for_test();
+    drop(messages);
     app.persist();
-    assert_eq!(
-        app.message.as_deref(),
-        Some("Could not save board preferences: tray connection lost")
-    );
-    assert!(!app.preferences_save_pending);
+    assert_save_reported_lost(&app);
+}
+
+#[test]
+fn save_after_host_stdin_eof_reports_failure_instead_of_queueing() {
+    let (_dir, mut app, _ctx, _sender, messages) = tray_app();
+    let connection = app.connection.as_ref().unwrap();
+    app.preferences_sender = Some(connection.sender());
+    connection.mark_disconnected_for_test();
+    app.persist();
+    assert_save_reported_lost(&app);
     assert!(
         messages.try_recv().is_err(),
         "a save to a lost host must not be queued as if it were sent"
@@ -488,11 +486,7 @@ fn pending_save_reports_failure_once_host_disconnects() {
         .unwrap()
         .mark_disconnected_for_test();
     app.persist();
-    assert_eq!(
-        app.message.as_deref(),
-        Some("Could not save board preferences: tray connection lost")
-    );
-    assert!(!app.preferences_save_pending);
+    assert_save_reported_lost(&app);
 }
 
 #[test]

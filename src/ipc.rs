@@ -448,7 +448,7 @@ mod tests {
                 .unwrap_err()
                 .contains("lost")
         );
-        connection.disconnected.store(true, Ordering::Release);
+        connection.mark_disconnected_for_test();
         assert!(
             connection
                 .try_send(ChildMessage::Refresh { request: 67 })

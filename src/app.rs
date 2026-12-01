@@ -892,22 +892,24 @@ impl AshtrayApp {
             .expect("board preferences lock")
             .clone();
         self.config.preferences_mut().window = self.root.clone();
-        // Stdin EOF marks the host gone while the outgoing queue still accepts
-        // messages, so a save queued now would be lost without a report.
-        let host_lost = self
-            .connection
-            .as_ref()
-            .is_some_and(|connection| connection.disconnected());
-        if host_lost && self.preferences_sender.is_some() {
-            self.message = Some(save_failure_message(&"tray connection lost"));
-            self.preferences_save_pending = false;
-        } else if let Some(sender) = &self.preferences_sender {
-            self.preferences_save_pending = match sender.try_send(ChildMessage::SavePreferences(
-                self.config.preferences().clone(),
-            )) {
-                Ok(()) => false,
-                Err(std::sync::mpsc::TrySendError::Full(_)) => true,
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+        if let Some(sender) = &self.preferences_sender {
+            // Stdin EOF marks the host gone while the outgoing queue still accepts
+            // messages, so a save queued now would be lost without a report.
+            let host_lost = self
+                .connection
+                .as_ref()
+                .is_some_and(UiConnection::disconnected);
+            let sent = if host_lost {
+                None
+            } else {
+                Some(sender.try_send(ChildMessage::SavePreferences(
+                    self.config.preferences().clone(),
+                )))
+            };
+            self.preferences_save_pending = match sent {
+                Some(Ok(())) => false,
+                Some(Err(std::sync::mpsc::TrySendError::Full(_))) => true,
+                None | Some(Err(std::sync::mpsc::TrySendError::Disconnected(_))) => {
                     self.message = Some(save_failure_message(&"tray connection lost"));
                     false
                 }
