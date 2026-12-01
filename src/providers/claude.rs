@@ -230,6 +230,7 @@ fn limit_label(entry: &Value) -> Option<String> {
     let kind = clean_text(entry.get("kind"));
     let scope = limit_scope(entry.get("scope"))
         .map(format_scope)
+        .map(|text| crate::model::sanitize_meter_label(&text))
         .filter(|text| !text.is_empty());
     let scope = scope.as_deref();
     let name = clean_text(entry.get("name"));
@@ -256,9 +257,7 @@ fn limit_label(entry: &Value) -> Option<String> {
             return Some(with_scope(scope, &humanized, true));
         }
     }
-    scope
-        .map(crate::model::sanitize_meter_label)
-        .filter(|text| !text.is_empty())
+    scope.map(str::to_owned)
 }
 
 fn with_scope(scope: Option<&str>, text: &str, capitalize_unprefixed: bool) -> String {

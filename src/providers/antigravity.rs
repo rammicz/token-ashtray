@@ -166,16 +166,15 @@ fn canonical_window_label(raw: &str, match_prefix: bool) -> Option<&'static str>
         .collect();
     let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
     match refs.as_slice() {
-        ["weekly"] => Some("Weekly"),
-        ["five", "hour" | "hours"] | ["5", "hour" | "hours"] | ["5h"] => Some("5h"),
-        ["daily"] | ["24h"] => Some("Daily"),
-        ["weekly", ..] if match_prefix => Some("Weekly"),
-        ["five", "hour" | "hours", ..] | ["5", "hour" | "hours", ..] | ["5h", ..]
-            if match_prefix =>
+        ["weekly", rest @ ..] if rest.is_empty() || match_prefix => Some("Weekly"),
+        ["five", "hour" | "hours", rest @ ..]
+        | ["5", "hour" | "hours", rest @ ..]
+        | ["5h", rest @ ..]
+            if rest.is_empty() || match_prefix =>
         {
             Some("5h")
         }
-        ["daily", ..] | ["24h", ..] if match_prefix => Some("Daily"),
+        ["daily" | "24h", rest @ ..] if rest.is_empty() || match_prefix => Some("Daily"),
         _ => None,
     }
 }
