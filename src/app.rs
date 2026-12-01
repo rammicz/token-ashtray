@@ -615,6 +615,7 @@ pub struct AshtrayApp {
     connection: Option<UiConnection>,
     preferences_sender: Option<SyncSender<ChildMessage>>,
     // Only a standalone board has one; a UI child sends saves to the host.
+    // Dropping it waits for the final save, before run_native returns.
     preference_writer: Option<PreferenceWriter>,
     tray_snapshot: SharedTraySnapshot,
     config: ConfigStore,
@@ -981,14 +982,11 @@ impl AshtrayApp {
             self.message = Some(save_failure_message(&error));
         }
     }
-    /// Waits for queued standalone saves, so a test can read the file, and
-    /// shows a failure as a later frame would.
+    /// Waits for queued standalone saves, so a test can read the file.
     #[cfg(test)]
     fn finish_saves(&mut self) {
         if let Some(writer) = self.preference_writer.take() {
-            if let Some(error) = writer.finish().last() {
-                self.message = Some(save_failure_message(error));
-            }
+            drop(writer);
             self.preference_writer = Some(PreferenceWriter::start(self.config.clone()));
         }
     }
@@ -1795,9 +1793,6 @@ impl Drop for AshtrayApp {
         // End the worker explicitly before those callback owners are released.
         self.appearance.stop();
         self.persist();
-        // Waits for the final save before run_native returns and main
-        // applies an update; a failure is logged.
-        drop(self.preference_writer.take());
         if self.remote && !self.closed_message_sent {
             if let Some(connection) = &self.connection {
                 connection.send(ChildMessage::Closed { quit: false });
@@ -5542,12 +5537,6 @@ mod quota_display_tests {
 
 /// A standalone board built like `new_with_poller`, without a window.
 #[cfg(test)]
-fn standalone_app(config: ConfigStore) -> AshtrayApp {
-    let writer = PreferenceWriter::start(config.clone());
-    standalone_app_with(config, writer)
-}
-
-#[cfg(test)]
 fn standalone_app_with(config: ConfigStore, writer: PreferenceWriter) -> AshtrayApp {
     AshtrayApp {
         state: Arc::new(AppState::local()),
@@ -5646,7 +5635,8 @@ mod standalone_save_tests {
             app.message.as_deref(),
             Some("Could not save board preferences: config.toml is held")
         );
-        app.finish_saves();
+        let writer = app.preference_writer.take().unwrap();
+        assert!(writer.finish().is_empty());
         let written = written.lock().unwrap();
         // 600 was superseded while 300 was still being written.
         let refreshes = written
@@ -5727,7 +5717,8 @@ mod held_config_tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[board]\nrefresh_secs = 720\n").unwrap();
         let holder = exclusive_reader(&path);
-        let mut app = standalone_app(ConfigStore::load_from(path.clone()));
+        let config = ConfigStore::load_from(path.clone());
+        let mut app = standalone_app_with(config.clone(), PreferenceWriter::start(config));
         let started = Instant::now();
         app.apply(BoardAction {
             refresh_secs: Some(900),
