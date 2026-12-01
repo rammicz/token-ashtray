@@ -233,6 +233,10 @@ impl UiConnection {
     pub fn disconnected(&self) -> bool {
         self.disconnected.load(Ordering::Acquire)
     }
+    #[cfg(test)]
+    pub(crate) fn close_acknowledged(&self) -> bool {
+        self.close_acknowledged.load(Ordering::Acquire)
+    }
 }
 
 pub fn write_message(writer: &mut impl Write, message: &impl Serialize) -> std::io::Result<()> {
@@ -393,22 +397,23 @@ impl ChildProcess {
         let mut last_save = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
-            while let Ok(message) = self.incoming.try_recv() {
-                match message {
-                    ChildMessage::SavePreferences(next) => last_save = Some(next),
-                    ChildMessage::Closed { .. } => {
-                        self.send(ParentMessage::CloseAcknowledged);
-                    }
-                    _ => {}
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let poll = left.min(std::time::Duration::from_millis(20));
+            match self.incoming.recv_timeout(poll) {
+                Ok(ChildMessage::SavePreferences(next)) => last_save = Some(next),
+                Ok(ChildMessage::Closed { .. }) => {
+                    self.send(ParentMessage::CloseAcknowledged);
                 }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                // The board's output has ended; only its exit is left to see.
+                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(poll),
             }
             if self.process.try_wait().ok().flatten().is_some() {
                 return last_save;
             }
-            if std::time::Instant::now() >= deadline {
+            if left.is_zero() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let _ = self.process.kill();
         let _ = self.process.wait();

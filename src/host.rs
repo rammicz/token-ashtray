@@ -162,14 +162,14 @@ fn apply_preferences(
 }
 
 /// Closes the board on Quit. Its final save is applied like any other, so the
-/// writer, joined after this, writes it (#21).
+/// writer, joined after this, writes it (#21). Polling is not rescheduled,
+/// because the poller stops next.
 fn close_board(
     ui: &mut ChildProcess,
     preferences: &mut BoardPreferences,
     writer: &PreferenceWriter,
     dirty: &AtomicBool,
     updater: Option<&Updater>,
-    update_polling: impl FnOnce(&BoardPreferences),
 ) {
     if let Some(next) = ui.stop() {
         apply_preferences(
@@ -178,7 +178,7 @@ fn close_board(
             writer,
             dirty,
             updater,
-            update_polling,
+            |_| {},
         );
     }
 }
@@ -406,14 +406,7 @@ pub(crate) fn run_with_poller(
         std::thread::sleep(Duration::from_millis(30));
     }
     if let Some(mut ui) = child {
-        close_board(
-            &mut ui,
-            &mut preferences,
-            &writer,
-            &dirty,
-            updater,
-            |next| poller.set_settings(settings(next)),
-        );
+        close_board(&mut ui, &mut preferences, &writer, &dirty, updater);
     }
     // main may start an installer or relaunch next; the last save lands first.
     drop(writer);
@@ -925,7 +918,7 @@ mod held_config_tests {
 #[cfg(test)]
 mod board_quit_tests {
     use super::*;
-    use crate::{config::WindowPreferences, ipc::write_message, test_wait::until};
+    use crate::{config::WindowPreferences, ipc::UiConnection, test_wait::until};
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
@@ -955,8 +948,8 @@ mod board_quit_tests {
     }
 
     /// Plays the board, only in a copy of this test binary that `start_board`
-    /// started: "quit" answers Shutdown as the board does, "hung" never
-    /// answers and "gone" exits at once.
+    /// started: "quit" answers Shutdown over the board's own connection,
+    /// "hung" never answers and "gone" exits at once.
     #[test]
     fn stand_in_board() {
         let Ok(mode) = std::env::var(BOARD_MODE) else {
@@ -970,40 +963,18 @@ mod board_quit_tests {
             },
             _ => {}
         }
-        // A reader thread, as in UiConnection, so the close wait can time out.
-        let (parent, messages) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(message) = serde_json::from_str::<ParentMessage>(&line.unwrap()) else {
-                    break;
-                };
-                if parent.send(message).is_err() {
-                    break;
-                }
+        let board = UiConnection::from_stdio();
+        // The connection turns Shutdown into Quit.
+        while !matches!(board.action(), Some(TrayAction::Quit)) {
+            if board.disconnected() {
+                std::process::exit(UNACKNOWLEDGED);
             }
-        });
-        loop {
-            match messages.recv() {
-                Ok(ParentMessage::Shutdown) => break,
-                Ok(_) => {}
-                Err(_) => std::process::exit(UNACKNOWLEDGED),
-            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        // The board maps Shutdown to Quit, and send_closed(true) persists first.
-        let mut output = std::io::stdout().lock();
-        write_message(&mut output, &ChildMessage::SavePreferences(final_save())).unwrap();
-        write_message(&mut output, &ChildMessage::Closed { quit: true }).unwrap();
-        drop(output);
-        // UiConnection::send waits one second for the acknowledgement.
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let acknowledged = loop {
-            match messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(ParentMessage::CloseAcknowledged) => break true,
-                Ok(_) => {}
-                Err(_) => break false,
-            }
-        };
-        std::process::exit(if acknowledged {
+        // As send_closed(true): persist, then Closed, which waits for the ack.
+        board.send(ChildMessage::SavePreferences(final_save()));
+        board.send(ChildMessage::Closed { quit: true });
+        std::process::exit(if board.close_acknowledged() {
             ACKNOWLEDGED
         } else {
             UNACKNOWLEDGED
@@ -1048,11 +1019,8 @@ mod board_quit_tests {
         let mut preferences = store.preferences().board.clone();
         let writer = PreferenceWriter::start(store);
         let dirty = AtomicBool::new(false);
-        let mut polling = None;
         let mut ui = start_board("quit");
-        close_board(&mut ui, &mut preferences, &writer, &dirty, None, |next| {
-            polling = Some(next.refresh_secs)
-        });
+        close_board(&mut ui, &mut preferences, &writer, &dirty, None);
         // The host joins the writer right after closing the board.
         assert!(writer.finish().is_empty());
         let saved = ConfigStore::load_from(path);
@@ -1060,7 +1028,6 @@ mod board_quit_tests {
         assert_eq!(saved.preferences().board.refresh_secs, 900);
         // The host follows the final save like any other.
         assert_eq!(preferences.refresh_secs, 900);
-        assert_eq!(polling, Some(900));
         assert!(dirty.load(Ordering::Acquire));
         let status = ui.process.try_wait().unwrap().expect("the board exited");
         assert_eq!(
@@ -1071,21 +1038,15 @@ mod board_quit_tests {
     }
 
     /// Closes a board that sends nothing; returns how long Quit waited.
-    fn quit_without_a_save(mode: &str) -> Duration {
+    fn quit_without_a_save(mut ui: ChildProcess) -> Duration {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         let store = ConfigStore::load_from(path.clone());
         let mut preferences = store.preferences().board.clone();
         let writer = PreferenceWriter::start(store);
         let dirty = AtomicBool::new(false);
-        let mut ui = start_board(mode);
-        if mode == "gone" {
-            until("the board exits", || {
-                ui.process.try_wait().unwrap().is_some()
-            });
-        }
         let started = Instant::now();
-        close_board(&mut ui, &mut preferences, &writer, &dirty, None, |_| {});
+        close_board(&mut ui, &mut preferences, &writer, &dirty, None);
         let elapsed = started.elapsed();
         assert!(
             ui.process.try_wait().unwrap().is_some(),
@@ -1100,7 +1061,7 @@ mod board_quit_tests {
 
     #[test]
     fn tray_quit_kills_a_hung_board_at_the_stop_timeout() {
-        let elapsed = quit_without_a_save("hung");
+        let elapsed = quit_without_a_save(start_board("hung"));
         assert!(
             (Duration::from_secs(3)..Duration::from_secs(4)).contains(&elapsed),
             "Quit waited {elapsed:?} for a hung board"
@@ -1109,7 +1070,11 @@ mod board_quit_tests {
 
     #[test]
     fn tray_quit_with_the_board_already_gone_returns_at_once() {
-        let elapsed = quit_without_a_save("gone");
+        let mut ui = start_board("gone");
+        until("the board exits", || {
+            ui.process.try_wait().unwrap().is_some()
+        });
+        let elapsed = quit_without_a_save(ui);
         assert!(
             elapsed < Duration::from_secs(1),
             "Quit waited {elapsed:?} for a board that had exited"
