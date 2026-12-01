@@ -20,6 +20,24 @@ fn card(id: &str, name: &str) -> ProviderCard {
     }
 }
 
+fn unavailable_card(id: &str, name: &str) -> ProviderCard {
+    let mut provider = card(id, name);
+    provider.status = Status::Error;
+    provider.detail = format!("{name} offline detail");
+    provider
+}
+
+fn save_and_reload(prefs: &BoardPreferences, committed: &BoardAction) -> BoardPreferences {
+    let mut next = prefs.clone();
+    apply_board_preferences(&mut next, committed, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preferences.toml");
+    let mut store = ConfigStore::load_from(path.clone());
+    store.preferences_mut().board = next;
+    store.save().unwrap();
+    ConfigStore::load_from(path).preferences().board.clone()
+}
+
 fn render(ctx: &Context, events: Vec<egui::Event>) -> (egui::FullOutput, BoardAction) {
     let cards = [card("alpha", "Alpha"), card("beta", "Beta")];
     render_with(ctx, &cards, &BoardPreferences::default(), 440.0, events)
@@ -524,17 +542,13 @@ fn unavailable_preview_has_full_row_content_and_cross_section_drop_is_invalid() 
 
 #[test]
 fn distant_unavailable_rows_swap_and_persist_with_hidden_card_position() {
-    let mut cards = [
+    let cards = [
         card("alpha", "Alpha"),
-        card("beta", "Beta"),
-        card("gamma", "Gamma"),
-        card("hidden", "Hidden"),
-        card("delta", "Delta"),
+        unavailable_card("beta", "Beta"),
+        unavailable_card("gamma", "Gamma"),
+        unavailable_card("hidden", "Hidden"),
+        unavailable_card("delta", "Delta"),
     ];
-    for provider in &mut cards[1..] {
-        provider.status = Status::Error;
-        provider.detail = format!("{} offline detail", provider.short_name);
-    }
     let mut prefs = BoardPreferences::default();
     prefs.hidden.insert("hidden".into());
 
@@ -586,14 +600,7 @@ fn distant_unavailable_rows_swap_and_persist_with_hidden_card_position() {
             "swapping distant unavailable rows must preserve untouched and hidden ordinal positions"
         );
         assert!(committed.changed);
-        let mut next = prefs.clone();
-        apply_board_preferences(&mut next, &committed, |_| {});
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preferences.toml");
-        let mut store = ConfigStore::load_from(path.clone());
-        store.preferences_mut().board = next.clone();
-        store.save().unwrap();
-        let restarted = ConfigStore::load_from(path).preferences().board.clone();
+        let restarted = save_and_reload(&prefs, &committed);
         assert_eq!(restarted.order, expected);
         assert_eq!(restarted.hidden, prefs.hidden);
         let ordered = restarted
@@ -701,11 +708,10 @@ fn drop_on_source_panel_preserves_order_without_save() {
     }
 
     // Unavailable row: drag over sibling row, return to source row, then release.
-    let mut unavailable = [card("gamma", "Gamma"), card("delta", "Delta")];
-    for provider in &mut unavailable {
-        provider.status = Status::Error;
-        provider.detail = format!("{} offline detail", provider.short_name);
-    }
+    let unavailable = [
+        unavailable_card("gamma", "Gamma"),
+        unavailable_card("delta", "Delta"),
+    ];
     let ctx = Context::default();
     let (before, _) = render_with(&ctx, &unavailable, &prefs, 440.0, vec![]);
     let gamma = slot(&ctx, "gamma");
@@ -847,73 +853,59 @@ fn valid_drop_persists_and_reappears_after_reload_without_losing_hidden_ids() {
     ];
     let mut prefs = BoardPreferences::default();
     prefs.hidden.insert("hidden".into());
-    {
-        let ctx = Context::default();
-        let (before, _) = render_with(&ctx, &cards, &prefs, 440.0, vec![]);
-        let gamma = slot(&ctx, "gamma");
-        let _ = begin_drag(&ctx, &cards, &prefs, 440.0, "alpha");
-        let (held, pending) = render_with(
-            &ctx,
-            &cards,
-            &prefs,
-            440.0,
-            vec![egui::Event::PointerMoved(gamma.rect.center())],
-        );
-        assert!(pending.order.is_none());
-        assert!(!pending.changed);
-        assert_eq!(
-            prefs.order,
-            Vec::<String>::new(),
-            "preview cannot mutate shared preferences"
-        );
-        assert_eq!(
-            text_positions(&held, "Gamma"),
-            text_positions(&before, "Alpha")
-        );
-        assert_eq!(
-            text_positions(&held, "Beta"),
-            text_positions(&before, "Beta")
-        );
-        let (_, committed) = render_with(
-            &ctx,
-            &cards,
-            &prefs,
-            440.0,
-            vec![pointer_button(gamma.rect.center(), false)],
-        );
-        assert_eq!(
-            committed.order.as_deref(),
-            Some(
-                &[
-                    "gamma".into(),
-                    "hidden".into(),
-                    "beta".into(),
-                    "alpha".into()
-                ][..]
-            )
-        );
-        assert!(committed.changed);
-        let mut next = prefs.clone();
-        apply_board_preferences(&mut next, &committed, |_| {});
-        assert_eq!(next.hidden, prefs.hidden);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preferences.toml");
-        let mut store = ConfigStore::load_from(path.clone());
-        store.preferences_mut().board = next.clone();
-        store.save().unwrap();
-        let restarted = ConfigStore::load_from(path).preferences().board.clone();
-        assert_eq!(restarted.order, next.order);
-        assert_eq!(restarted.hidden, prefs.hidden);
-        let ordered = restarted
-            .order
-            .iter()
-            .filter_map(|id| cards.iter().find(|card| &card.id == id))
-            .cloned()
-            .collect::<Vec<_>>();
-        let second_window = Context::default();
-        let (display, _) = render_with(&second_window, &ordered, &restarted, 440.0, vec![]);
-        assert!(text_y(&display, "Gamma") < text_y(&display, "Beta"));
-        assert!(text_y(&display, "Beta") < text_y(&display, "Alpha"));
-        assert!(text_positions(&display, "Hidden").is_empty());
-    }
+    let ctx = Context::default();
+    let (before, _) = render_with(&ctx, &cards, &prefs, 440.0, vec![]);
+    let gamma = slot(&ctx, "gamma");
+    let _ = begin_drag(&ctx, &cards, &prefs, 440.0, "alpha");
+    let (held, pending) = render_with(
+        &ctx,
+        &cards,
+        &prefs,
+        440.0,
+        vec![egui::Event::PointerMoved(gamma.rect.center())],
+    );
+    assert!(pending.order.is_none());
+    assert!(!pending.changed);
+    assert_eq!(
+        prefs.order,
+        Vec::<String>::new(),
+        "preview cannot mutate shared preferences"
+    );
+    assert_eq!(
+        text_positions(&held, "Gamma"),
+        text_positions(&before, "Alpha")
+    );
+    assert_eq!(
+        text_positions(&held, "Beta"),
+        text_positions(&before, "Beta")
+    );
+    let (_, committed) = render_with(
+        &ctx,
+        &cards,
+        &prefs,
+        440.0,
+        vec![pointer_button(gamma.rect.center(), false)],
+    );
+    let expected = vec![
+        "gamma".to_string(),
+        "hidden".to_string(),
+        "beta".to_string(),
+        "alpha".to_string(),
+    ];
+    assert_eq!(committed.order, Some(expected.clone()));
+    assert!(committed.changed);
+    let restarted = save_and_reload(&prefs, &committed);
+    assert_eq!(restarted.order, expected);
+    assert_eq!(restarted.hidden, prefs.hidden);
+    let ordered = restarted
+        .order
+        .iter()
+        .filter_map(|id| cards.iter().find(|card| &card.id == id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let second_window = Context::default();
+    let (display, _) = render_with(&second_window, &ordered, &restarted, 440.0, vec![]);
+    assert!(text_y(&display, "Gamma") < text_y(&display, "Beta"));
+    assert!(text_y(&display, "Beta") < text_y(&display, "Alpha"));
+    assert!(text_positions(&display, "Hidden").is_empty());
 }

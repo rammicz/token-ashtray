@@ -575,28 +575,22 @@ impl CardDragPreview {
     }
 }
 
-fn swap_cards<'a>(cards: &[&'a ProviderCard], source: &str, target: &str) -> Vec<&'a ProviderCard> {
-    let mut swapped = cards.to_vec();
+fn swap_cards(cards: &mut [&ProviderCard], source: &str, target: &str) {
     if let (Some(from), Some(to)) = (
-        swapped.iter().position(|card| card.id == source),
-        swapped.iter().position(|card| card.id == target),
+        cards.iter().position(|card| card.id == source),
+        cards.iter().position(|card| card.id == target),
     ) {
-        swapped.swap(from, to);
+        cards.swap(from, to);
     }
-    swapped
 }
 
 fn swapped_order(cards: &[ProviderCard], source: &str, target: &str) -> Option<Vec<String>> {
     if source == target {
         return None;
     }
+    let from = cards.iter().position(|card| card.id == source)?;
+    let to = cards.iter().position(|card| card.id == target)?;
     let mut order = cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
-    let (Some(from), Some(to)) = (
-        order.iter().position(|id| id == source),
-        order.iter().position(|id| id == target),
-    ) else {
-        return None;
-    };
     order.swap(from, to);
     Some(order)
 }
@@ -2445,11 +2439,12 @@ fn draw_board_with_updates(
     if let Some(state) = &preview
         && let Some(target) = &state.target
     {
-        if state.available {
-            available = swap_cards(&available, &state.source, target);
+        let section = if state.available {
+            &mut available
         } else {
-            unavailable = swap_cards(&unavailable, &state.source, target);
-        }
+            &mut unavailable
+        };
+        swap_cards(section, &state.source, target);
     }
     draw_card_grid(
         ui,
