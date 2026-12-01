@@ -4,12 +4,12 @@ The application and native setup code are MIT-licensed; retain `LICENSE` and
 all third-party notices. Packages are published on GitHub Releases in
 `rammicz/token-ashtray`. The maintainer builds and verifies the Linux x86_64
 and Windows x64 packages locally from one clean source SHA, uploads them with a
-`SHA256SUMS` file (and the signed update manifest once production signing
-exists) to a draft release, and publishes it manually. A release without a
-production signing key carries no update manifest, and its builds report that
-updates are unavailable. Verify the exact candidate SHA, embedded notices and
-package contents before publishing; earlier artifact receipts identify only
-their own bytes.
+`SHA256SUMS` file and, for signed releases starting with `v0.3.0`, the signed
+`token-ashtray-updates.json` manifest to a draft release, and publishes it
+manually. A release without a production signing key carries no update
+manifest, and its builds report that updates are unavailable. Verify the exact
+candidate SHA, embedded notices and package contents before publishing; earlier
+artifact receipts identify only their own bytes.
 
 ## Build and run from source
 

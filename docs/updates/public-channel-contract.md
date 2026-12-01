@@ -15,11 +15,12 @@ profile and its expiry schedules are superseded review history. The
 [historical fixtures](../../tests/fixtures/updates/offline_prototype/README.md)
 remain unchanged as partial TUF-style evidence, not the active production plan.
 The [owner operations](owner-signing-operations.md) describe event-only custody,
-approval and recovery. Exact profile acceptance and actual public signed assets
-remain unverified, and native Windows acceptance is still required. This
-contract introduces no production signer, signing keys or public delivery. The
-update client implements it without a production root, so no build makes an
-update request yet.
+approval and recovery. Releases starting with `v0.3.0` embed the owner's
+production Ed25519 trust root (`src/updates/production-root-v1.json`) and
+publish a signed `token-ashtray-updates.json` manifest; automatic updates
+remain off by default and send no request until enabled or manually triggered
+via **Check for updates**. End-to-end N→N+1 upgrade verification across two
+signed releases and native Windows acceptance remain required.
 
 ## Automation and G7 boundary
 

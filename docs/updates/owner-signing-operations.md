@@ -11,9 +11,11 @@ paused Actions and the [canonical release contract](public-channel-contract.md).
 
 Owner approval of a new release remains necessary. Routine discovery, validation,
 download and safe Quit/apply are intended to run automatically after client
-opt-in, not require owner attendance for each installation. Real signed, public
-and native acceptance of the updater remains pending. No production key has been
-created and no signing ceremony has been performed.
+opt-in, not require owner attendance for each installation. Releases starting
+with `v0.3.0` embed the owner's production Ed25519 trust root
+(`src/updates/production-root-v1.json`) and ship a signed
+`token-ashtray-updates.json` manifest; end-to-end N→N+1 update acceptance
+across two signed releases and native Windows QA remain pending.
 
 ## Separate root and release authority
 

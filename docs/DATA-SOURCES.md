@@ -58,8 +58,11 @@ fetch the feed. It sends the application/version User-Agent, no provider
 credentials/auth/cookies; the service sees IP and request time. Browser pages
 follow the browser's own session policy. See [G7](REQUIREMENTS.md#g7-network-scope-and-implementation-status).
 Automatic updates are off by default; [G7](REQUIREMENTS.md#g7-network-scope-and-implementation-status)
-lists their requests. No release is signed yet, so current builds send no
-update request; use the install guides' manual update steps.
+lists their requests. Releases starting with `v0.3.0` embed the owner's
+Ed25519 trust root and publish a signed `token-ashtray-updates.json` manifest;
+update requests are sent only when automatic updates are enabled under
+**Updates** in **Window settings** or triggered via **Check for updates**, and
+manual updates via the install guides remain available anytime.
 
 Live Linux account evidence exists for Claude, Codex, Grok and Mistral Vibe; Antigravity has
 historical Linux/native Windows samples. Cursor and Grok Bot have one read-only

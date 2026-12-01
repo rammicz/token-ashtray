@@ -46,22 +46,27 @@ result opens in the system browser; failure opens the author's videos page.
 Opening the board/About or hovering does not trigger the feed request. External
 pages opened by the user follow the system browser's own session/privacy policy.
 
-The updater is implemented but **not active**. No production signing root is
-embedded, so every build reports updates as unavailable and sends no update
-request. Its canonical source is GitHub Releases for `rammicz/token-ashtray`,
-after owner-controlled public publication. The **Updates** setting is off by
-default and explains the source and request data. Only after enable may
-anonymous HTTPS GETs retrieve signed metadata and the selected platform artifact,
-including necessary explicitly allowed GitHub release-asset redirects: one check
-at once, then at most one per 24 hours. A verified update applies after Quit,
-only to an installation made by the Windows graphical setup or to the Linux
-per-user installation in `~/.local/opt/token-ashtray/`, whether the graphical
-setup or the ZIP helper's default install made it. Updates require no account, login, API key, token, cookie or
-provider data. Disable cancels checks/downloads, prevents prepared apply and
-stops further updater traffic.
-G6 is unchanged. The [update contract](updates/public-channel-contract.md) keeps
-exact request paths, redirect boundary, limits and signing custody under review;
-this policy records no production configuration or live acceptance.
+The updater is **active** in releases starting with `v0.3.0`, which embed the
+owner's production Ed25519 trust root ([`src/updates/production-root-v1.json`](../src/updates/production-root-v1.json))
+and publish a signed `token-ashtray-updates.json` manifest on canonical GitHub
+Releases for `rammicz/token-ashtray`. Automatic updates remain **off by
+default**: the **Updates** setting explains the source and request data, and no
+updater request is sent until the user enables **Check for updates
+automatically** or triggers a manual **Check for updates**. When enabled or
+explicitly triggered, anonymous HTTPS GETs retrieve signed metadata and the
+selected platform artifact, including necessary explicitly allowed GitHub
+release-asset redirects: one check at once, then at most one per 24 hours while
+automatic checks are on. A verified update applies after Quit, only to an
+installation made by the Windows graphical setup or to the Linux per-user
+installation in `~/.local/opt/token-ashtray/`, whether the graphical setup or
+the ZIP helper's default install made it; current builds can update
+automatically once a newer signed release is published, and manual updates via
+the install guides remain available anytime. Updates require no account, login,
+API key, token, cookie or provider data. Disable cancels checks/downloads,
+prevents prepared apply and stops further updater traffic.
+G6 is unchanged. The [update contract](updates/public-channel-contract.md)
+documents the exact request paths, redirect boundary, limits and signing
+custody.
 
 ---
 

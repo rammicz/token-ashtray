@@ -161,13 +161,15 @@ unknown rather than becoming zero.
 
 Automatic updates are off by default. **Check for updates automatically**
 under **Updates** in the board's **Window settings** lets the app check GitHub
-Releases once a day and download a signed, verified update. It installs
-without a window after you quit Token Ashtray, and at the next launch
-**Updates** names the new version. A failed install is tried again after
+Releases once a day and download a signed, verified update; you can also run a
+one-time **Check for updates** from the tray menu or **Updates**. A verified
+update installs without a window after you quit Token Ashtray, and at the next
+launch **Updates** names the new version. A failed install is tried again after
 later Quits, three attempts in all.
 Only the per-user installation in `~/.local/opt/token-ashtray/` is eligible,
 whether graphical setup or the ZIP helper without `--install-dir` made it; a
 custom-location installation or a copy run from elsewhere never updates
-itself. No release is signed yet, so current builds show that updates are
-unavailable and send no update request. Until then, update with the install
-steps above.
+itself. Releases starting with `v0.3.0` embed the owner's Ed25519 trust root
+and publish a signed `token-ashtray-updates.json` manifest, so current builds
+can update automatically once a newer signed release is published; manual
+updates via the install steps above remain available anytime.

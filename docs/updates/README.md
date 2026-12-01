@@ -11,11 +11,13 @@ no metadata work. Actions remain disabled and publication stays owner-controlled
 The [release contract](public-channel-contract.md) defines the single exact
 `releases/latest/download/token-ashtray-updates.json` discovery entry, same-repo
 stable-tag hop and direct/one exact CDN boundary. [G7](../REQUIREMENTS.md#g7-network-scope-and-implementation-status)
-remains default-off; after explicit enable, the update client checks/downloads
-automatically and applies after Quit. No login/token/cookies/telemetry or
-arbitrary URL is added. That client embeds no production root, so it reports
-updates unavailable and sends no request. No production signer exists, and
-native acceptance of the update path remains open.
+remains default-off; after explicit enable (or a manual **Check for updates**),
+the update client checks/downloads signed releases and applies after Quit. No
+login/token/cookies/telemetry or arbitrary URL is added. Releases starting with
+`v0.3.0` embed the owner's Ed25519 trust root (`src/updates/production-root-v1.json`)
+and publish a signed `token-ashtray-updates.json` manifest; end-to-end N→N+1
+update apply awaits a newer signed release, and Windows update apply still
+needs native QA.
 
 The [owner operations](owner-signing-operations.md) separate offline root
 transition authority from ordinary release approval, bind frozen requests and
@@ -38,7 +40,7 @@ remains separate. [Package compatibility constraints](package-compatibility-adde
 and the unsigned inspector still inform real artifact verification; old transport/
 renewal assumptions in historical research do not override the current contract.
 
-Approved bootstrap/custody, real signed project assets and anonymous
-both-platform download/tamper evidence remain required before updates are
-enabled. No public project manifest or package is proved by an unrelated GitHub
-probe or these offline fixtures. Windows update apply still needs native QA.
+No public project manifest or package is proved by an unrelated GitHub probe or
+these offline fixtures alone; end-to-end N→N+1 upgrade evidence across two
+signed releases and native Windows update-apply QA remain separate verification
+steps.
