@@ -75,6 +75,10 @@ const
 var
   // Kept open until setup exits, which releases the guard.
   SetupGuardHandle: Cardinal;
+  // Set when the installation finished; [Run] then starts the app.
+  InstallFinished: Boolean;
+  // Set once the app was started after an unfinished "Update & restart".
+  AppRelaunched: Boolean;
 
 function GetFileAttributes(FileName: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -110,6 +114,28 @@ begin
       'Another Token Ashtray setup was running.', False);
 end;
 
+// After an "Update & restart" (/LAUNCHAPP) that did not install, starts the
+// installed app again, so the user is not left without it. A finished
+// install starts it through [Run] instead, and a plain /WAITAPP Quit never
+// starts it. A launch while the old app is still exiting waits for its
+// instance guard.
+procedure RelaunchIncompleteUpdate;
+var
+  AppDir: String;
+  ResultCode: Integer;
+begin
+  if InstallFinished or AppRelaunched or not ShouldLaunchApp then
+    Exit;
+  AppRelaunched := True;
+  // {app} is not known yet when setup is refused, so use the app's /DIR.
+  AppDir := ExpandConstant('{param:DIR|}');
+  StringChangeEx(AppDir, '"', '', True);
+  if (AppDir <> '') and FileExists(AddBackslash(AppDir) + 'token-ashtray.exe') then
+    if not Exec(AddBackslash(AppDir) + 'token-ashtray.exe', '', AppDir, SW_SHOWNORMAL,
+        ewNoWait, ResultCode) then
+      Log('Could not start Token Ashtray again: ' + SysErrorMessage(ResultCode));
+end;
+
 // Creates the setup guard, or learns that it exists, in one Windows call, so
 // two setups started at the same moment cannot both continue.
 function InitializeSetup: Boolean;
@@ -126,6 +152,20 @@ begin
       mbError, MB_OK, IDOK);
   end else
     Result := True;
+  if not Result then
+    RelaunchIncompleteUpdate;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    InstallFinished := True;
+end;
+
+// Runs however setup ends, including after a refusal, a cancel or a failure.
+procedure DeinitializeSetup;
+begin
+  RelaunchIncompleteUpdate;
 end;
 
 // With /WAITAPP, wait until every app process has exited, so no file is in

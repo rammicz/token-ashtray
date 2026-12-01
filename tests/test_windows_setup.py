@@ -205,6 +205,42 @@ class UpdateHandoff(unittest.TestCase):
         # Interactive Setup keeps its own running-app check; no AppMutex prompt.
         self.assertNotIn("AppMutex=", self.script)
 
+    def test_an_update_and_restart_that_does_not_install_starts_the_app_again(self):
+        def body(header):
+            text = self.script[self.script.index(header):]
+            return text[:text.index("\nend;")]
+        # A finished install starts the app once, through [Run] only.
+        runs = [line for line in self.script.splitlines()
+                if line.startswith("Filename:") and "token-ashtray.exe" in line]
+        self.assertEqual(runs, ['Filename: "{app}\\token-ashtray.exe"; WorkingDir: "{app}"; '
+                                'Flags: nowait; Check: ShouldLaunchApp'])
+        finished = body("procedure CurStepChanged(")
+        self.assertIn("CurStep = ssPostInstall", finished)
+        self.assertIn("InstallFinished := True;", finished)
+        # Otherwise only /LAUNCHAPP starts the app again, at most once; a plain
+        # /WAITAPP Quit never does.
+        relaunch = body("procedure RelaunchIncompleteUpdate;")
+        self.assertIn("if InstallFinished or AppRelaunched or not ShouldLaunchApp then\n    Exit;",
+                      relaunch)
+        self.assertIn("AppRelaunched := True;", relaunch)
+        # {app} is not known before the wizard runs, so the app's /DIR is used.
+        steps = ["ExpandConstant('{param:DIR|}')", "StringChangeEx(AppDir, '\"', '', True);",
+                 "FileExists(", "Exec("]
+        positions = [relaunch.find(step) for step in steps]
+        self.assertNotIn(-1, positions)
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("ewNoWait", relaunch)
+        self.assertNotIn("ExpandConstant('{app}", relaunch)
+        windows = (ROOT / "src/updates/windows.rs").read_text(encoding="utf-8")
+        self.assertIn('quoted("/DIR=", install)', windows)
+        # Every way setup ends without installing reaches it: refused by the
+        # guard in InitializeSetup, or aborted or failed later.
+        self.assertIn("RelaunchIncompleteUpdate;", body("procedure DeinitializeSetup;"))
+        initialize = body("function InitializeSetup: Boolean;")
+        self.assertIn("if not Result then\n    RelaunchIncompleteUpdate;", initialize)
+        self.assertLess(self.script.index("procedure RelaunchIncompleteUpdate;"),
+                        self.script.index("function InitializeSetup: Boolean;"))
+
     def test_release_builds_never_enable_the_qa_update_feature(self):
         feature = "qa-offline-update"
         manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
