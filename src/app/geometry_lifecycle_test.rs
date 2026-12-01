@@ -40,6 +40,7 @@ fn app(path: std::path::PathBuf) -> AshtrayApp {
         startup_visibility_applied: true,
         geometry_last_change: None,
         monitor_rects: vec![],
+        work_areas_override: Some(vec![]),
         remote: false,
         received_first_action: true,
         closed_message_sent: false,
@@ -789,6 +790,62 @@ fn reopening_hidden_board_reasserts_saved_frame_after_native_remap() {
     assert!(output.viewport_output[&ViewportId::ROOT].commands.iter().any(|command|
         matches!(command, ViewportCommand::OuterPosition(position) if *position == Pos2::new(20.0, 20.0))
     ), "native remapping must restore the saved frame, not adopt the WM placement");
+}
+
+#[test]
+fn show_main_and_update_fit_against_explicit_non_origin_work_area() {
+    use eframe::App;
+
+    let area = platform::MonitorRect {
+        x: 70.0,
+        y: 27.0,
+        width: 600.0,
+        height: 500.0,
+    };
+
+    // Hidden -> shown via show_main refreshes monitor_rects and fits into the work area.
+    let (_dir, mut app, ctx, _sender, _messages) = tray_app();
+    app.work_areas_override = Some(vec![area]);
+    let output = ctx.run(Default::default(), |ctx| app.show_main(ctx));
+    assert_eq!(app.monitor_rects.len(), 1);
+    assert_eq!(
+        (
+            app.monitor_rects[0].x,
+            app.monitor_rects[0].y,
+            app.monitor_rects[0].width,
+            app.monitor_rects[0].height,
+        ),
+        (70.0, 27.0, 600.0, 500.0)
+    );
+    assert_eq!((app.root.width, app.root.height), (600.0, 500.0));
+    let commands = &output.viewport_output[&ViewportId::ROOT].commands;
+    assert!(commands.contains(&ViewportCommand::InnerSize(egui::vec2(600.0, 500.0))));
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::OuterPosition(p) if *p == Pos2::new(70.0, 27.0))),
+        "show_main must clamp saved position to the explicit work area: {commands:?}"
+    );
+
+    // Visible frame via update also refreshes monitor_rects and fits from the override.
+    let (_dir, mut app, ctx, _sender, _messages) = tray_app();
+    app.main_visible = true;
+    app.root_restore = PositionRestore::Pending;
+    app.work_areas_override = Some(vec![area]);
+    let output = ctx.run(Default::default(), |ctx| {
+        app.update(ctx, &mut eframe::Frame::_new_kittest())
+    });
+    assert_eq!(app.monitor_rects.len(), 1);
+    assert_eq!(
+        (app.monitor_rects[0].x, app.monitor_rects[0].y),
+        (70.0, 27.0)
+    );
+    assert_eq!((app.root.width, app.root.height), (600.0, 500.0));
+    assert!(
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::InnerSize(egui::vec2(600.0, 500.0)))
+    );
 }
 
 #[test]

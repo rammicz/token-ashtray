@@ -84,6 +84,7 @@ pub(super) fn app(path: std::path::PathBuf, sender: SyncSender<ChildMessage>) ->
         startup_visibility_applied: true,
         geometry_last_change: None,
         monitor_rects: vec![],
+        work_areas_override: Some(vec![]),
         remote: true,
         received_first_action: true,
         closed_message_sent: false,

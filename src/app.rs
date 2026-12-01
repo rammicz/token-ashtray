@@ -634,6 +634,8 @@ pub struct AshtrayApp {
     startup_visibility_applied: bool,
     geometry_last_change: Option<Instant>,
     monitor_rects: Vec<platform::MonitorRect>,
+    #[cfg(test)]
+    work_areas_override: Option<Vec<platform::MonitorRect>>,
     remote: bool,
     received_first_action: bool,
     closed_message_sent: bool,
@@ -823,6 +825,8 @@ impl AshtrayApp {
             startup_visibility_applied: false,
             geometry_last_change: None,
             monitor_rects: Vec::new(),
+            #[cfg(test)]
+            work_areas_override: None,
             remote: false,
             received_first_action: true,
             closed_message_sent: false,
@@ -931,6 +935,8 @@ impl AshtrayApp {
             startup_visibility_applied: false,
             geometry_last_change: None,
             monitor_rects: Vec::new(),
+            #[cfg(test)]
+            work_areas_override: None,
             remote: true,
             received_first_action: false,
             closed_message_sent: false,
@@ -1154,19 +1160,43 @@ impl AshtrayApp {
             self.closed_message_sent = true;
         }
     }
+    fn physical_work_areas(&self) -> Vec<platform::MonitorRect> {
+        #[cfg(test)]
+        if let Some(areas) = &self.work_areas_override {
+            return areas.clone();
+        }
+        platform::work_areas()
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    fn physical_monitor_rects(&self) -> Vec<platform::MonitorRect> {
+        #[cfg(test)]
+        if let Some(areas) = &self.work_areas_override {
+            return areas.clone();
+        }
+        platform::monitor_rects()
+    }
+
     fn show_main(&mut self, ctx: &Context) {
         // A window manager may place a remapped root as a new window. Restore
         // its saved frame and settle it before accepting new geometry reports.
         // Refresh before the hidden-to-visible restore: tray activation can
         // arrive before update refreshes the cached monitor list.
-        let current_areas = viewport_work_areas(ctx);
+        let physical_areas = self.physical_work_areas();
+        let current_areas = viewport_work_areas_from_physical(ctx, &physical_areas);
         if !current_areas.is_empty() {
             self.monitor_rects = current_areas;
         }
         let restore_normal = !self.main_visible && viewport_has_normal_geometry(ctx);
         if restore_normal {
             let mut remap_restore = PositionRestore::Pending;
-            if fit_live_viewport(ctx, &mut self.root, &mut remap_restore, "Token Ashtray") {
+            if fit_live_viewport_in_work_areas(
+                ctx,
+                &mut self.root,
+                &mut remap_restore,
+                "Token Ashtray",
+                physical_areas,
+            ) {
                 if !matches!(remap_restore, PositionRestore::Pending) {
                     self.root_restore = remap_restore;
                 }
@@ -1232,23 +1262,22 @@ impl eframe::App for AshtrayApp {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.hide_main(ctx);
         }
-        self.monitor_rects = viewport_work_areas(ctx);
+        let physical_areas = self.physical_work_areas();
+        self.monitor_rects = viewport_work_areas_from_physical(ctx, &physical_areas);
         position_at_native_scale(&mut self.root, native_scale(ctx));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
-            let scale = native_scale(ctx);
-            self.monitor_rects = platform::monitor_rects()
-                .into_iter()
-                .map(|a| platform::MonitorRect {
-                    x: a.x / scale,
-                    y: a.y / scale,
-                    width: a.width / scale,
-                    height: a.height / scale,
-                })
-                .collect();
+            self.monitor_rects =
+                viewport_work_areas_from_physical(ctx, &self.physical_monitor_rects());
         }
         let fitted = self.main_visible
-            && fit_live_viewport(ctx, &mut self.root, &mut self.root_restore, "Token Ashtray");
+            && fit_live_viewport_in_work_areas(
+                ctx,
+                &mut self.root,
+                &mut self.root_restore,
+                "Token Ashtray",
+                physical_areas,
+            );
         if fitted {
             self.geometry_last_change = Some(Instant::now());
         }
@@ -1598,19 +1627,15 @@ fn fitted_preferences(
     fitted
 }
 
-fn viewport_work_areas(ctx: &Context) -> Vec<platform::MonitorRect> {
-    viewport_work_areas_from_physical(ctx, platform::work_areas())
-}
-
 fn viewport_work_areas_from_physical(
     ctx: &Context,
-    areas: Vec<platform::MonitorRect>,
+    areas: &[platform::MonitorRect],
 ) -> Vec<platform::MonitorRect> {
     // Keep every signed virtual-desktop origin in physical pixels until this
     // viewport's transform, including native DPI and the current zoom.
     let scale = native_scale(ctx);
     areas
-        .into_iter()
+        .iter()
         .map(|a| platform::MonitorRect {
             x: a.x / scale,
             y: a.y / scale,
@@ -1622,15 +1647,6 @@ fn viewport_work_areas_from_physical(
 
 /// Fit startup/remap geometry and recover inaccessible normal frames. Once a
 /// reachable frame settles, native movement, resizing and Snap own its bounds.
-fn fit_live_viewport(
-    ctx: &Context,
-    window: &mut WindowPreferences,
-    restore: &mut PositionRestore,
-    title: &str,
-) -> bool {
-    fit_live_viewport_in_work_areas(ctx, window, restore, title, platform::work_areas())
-}
-
 fn fit_live_viewport_in_work_areas(
     ctx: &Context,
     window: &mut WindowPreferences,
@@ -1639,7 +1655,10 @@ fn fit_live_viewport_in_work_areas(
     physical_areas: Vec<platform::MonitorRect>,
 ) -> bool {
     position_at_native_scale(window, native_scale(ctx));
-    let areas = viewport_work_areas_from_physical(ctx, physical_areas);
+    if physical_areas.is_empty() {
+        return false;
+    }
+    let areas = viewport_work_areas_from_physical(ctx, &physical_areas);
     let decorations = if window.compact {
         egui::Vec2::ZERO
     } else {
@@ -5410,6 +5429,7 @@ mod quota_display_tests {
                 startup_visibility_applied: false,
                 geometry_last_change: None,
                 monitor_rects: vec![],
+                work_areas_override: Some(vec![]),
                 remote,
                 received_first_action: true,
                 closed_message_sent: false,
@@ -5564,6 +5584,7 @@ fn standalone_app_with(config: ConfigStore, writer: PreferenceWriter) -> Ashtray
         startup_visibility_applied: false,
         geometry_last_change: None,
         monitor_rects: vec![],
+        work_areas_override: Some(vec![]),
         remote: false,
         received_first_action: true,
         closed_message_sent: false,
