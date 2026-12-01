@@ -51,6 +51,9 @@ Source: "{#PackageDir}\INSTALL-WINDOWS.md"; DestDir: "{app}\.setup"; Flags: igno
 ; unconditional shortcut deletion would remove a later unrelated replacement.
 Name: "{userprograms}\Token Ashtray"; Filename: "{app}\token-ashtray.exe"; WorkingDir: "{app}"; Comment: "Token Ashtray per-user launcher"; Flags: uninsneveruninstall
 
+[Run]
+Filename: "{app}\token-ashtray.exe"; WorkingDir: "{app}"; Flags: nowait; Check: ShouldLaunchApp
+
 [Code]
 const
   // The app's instance guard (src/platform/instance.rs). It exists while the
@@ -58,6 +61,8 @@ const
   AppGuard = 'Local\TokenAshtray-{78FA49B8-BA85-4D80-97DC-C1C1A75F1FE7}';
   // The app's updater passes /WAITAPP and starts setup just before it exits.
   WaitAppSwitch = '/WAITAPP';
+  // Passed with /WAITAPP for an explicit "Update & restart" so setup relaunches the app.
+  LaunchAppSwitch = '/LAUNCHAPP';
   AppExitTimeoutSeconds = 60;
   // Held while a setup runs. A second setup started meanwhile, for example
   // by another Quit while the first one waits, changes nothing.
@@ -85,6 +90,11 @@ begin
   for Index := 1 to ParamCount do
     if CompareText(ParamStr(Index), Switch) = 0 then
       Result := True;
+end;
+
+function ShouldLaunchApp: Boolean;
+begin
+  Result := HasSwitch(LaunchAppSwitch);
 end;
 
 // Marks this start as refused, next to the log the app asked for.

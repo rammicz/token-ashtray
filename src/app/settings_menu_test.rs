@@ -66,6 +66,8 @@ struct MenuHarness {
     cards: Vec<ProviderCard>,
     prefs: BoardPreferences,
     update_status: UpdateStatus,
+    can_self_update: bool,
+    dismissed_update_banner: Option<String>,
     pinned: bool,
     compact: bool,
     size: egui::Vec2,
@@ -88,6 +90,8 @@ impl MenuHarness {
             cards,
             prefs: BoardPreferences::default(),
             update_status: UpdateStatus::Off,
+            can_self_update: true,
+            dismissed_update_banner: None,
             pinned: false,
             compact: false,
             size,
@@ -115,12 +119,14 @@ impl MenuHarness {
                     .id_salt("settings-menu-test-board")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        action = draw_board_with_updates(
+                        action = draw_board_with_update_options(
                             ui,
                             "Token Ashtray",
                             &self.cards,
                             &self.prefs,
                             &self.update_status,
+                            self.can_self_update,
+                            self.dismissed_update_banner.as_deref(),
                             true,
                             &mut self.pinned,
                             &mut self.compact,
@@ -728,5 +734,84 @@ fn the_last_installer_start_is_explained_in_plain_sentences() {
     assert_eq!(
         update_status_text(&UpdateStatus::InstallStopped("0.2.2".into())),
         "Version 0.2.2 could not be installed automatically. Install it with the setup from the project's GitHub releases."
+    );
+}
+
+#[test]
+fn settings_menu_exposes_manual_check_and_restart_controls() {
+    let size = egui::vec2(800.0, 900.0);
+    let mut harness = MenuHarness::new(size, 1.0, false);
+    harness.update_status = UpdateStatus::Ready("0.3.1".into());
+    let open = harness.open();
+    // Both "Check for updates" and "Update & restart" appear in the menu when ready.
+    let check_button = open.control(updates_dialog::CHECK_CONTROL).rect.center();
+    assert!(
+        open.controls
+            .iter()
+            .any(|control| control.label == updates_dialog::RESTART_CONTROL),
+        "Update & restart button must appear when a verified release is ready"
+    );
+    let clicked = harness.click(check_button);
+    assert!(clicked.action.check_for_updates);
+    assert!(!clicked.action.apply_update);
+
+    let open = harness.open();
+    let restart_button = open.control(updates_dialog::RESTART_CONTROL).rect.center();
+    let restarted = harness.click(restart_button);
+    assert!(restarted.action.apply_update);
+}
+
+fn shows_text(frame: &MenuFrame, needle: &str) -> bool {
+    fn has_text(shape: &egui::Shape, needle: &str) -> bool {
+        match shape {
+            egui::Shape::Text(text) => text.galley.job.text.contains(needle),
+            egui::Shape::Vec(children) => children.iter().any(|child| has_text(child, needle)),
+            _ => false,
+        }
+    }
+    frame
+        .output
+        .shapes
+        .iter()
+        .any(|clipped| has_text(&clipped.shape, needle))
+}
+
+#[test]
+fn ready_update_banner_only_renders_when_an_update_is_ready() {
+    let size = egui::vec2(800.0, 800.0);
+    let mut harness = MenuHarness::new(size, 1.0, false);
+    let off = harness.render(vec![]);
+    assert!(!shows_text(&off, "is ready"));
+    harness.update_status = UpdateStatus::Ready("0.3.1".into());
+    let ready = harness.render(vec![]);
+    assert!(shows_text(&ready, "Update 0.3.1 is ready"));
+    assert!(shows_text(&ready, updates_dialog::RESTART_CONTROL));
+    // "Later" hides the notice for that version only.
+    harness.dismissed_update_banner = Some("0.3.1".into());
+    assert!(!shows_text(&harness.render(vec![]), "is ready"));
+    harness.update_status = UpdateStatus::Ready("0.3.2".into());
+    assert!(shows_text(&harness.render(vec![]), "Update 0.3.2 is ready"));
+}
+
+#[test]
+fn a_copy_that_cannot_replace_itself_offers_no_restart_action() {
+    let size = egui::vec2(800.0, 900.0);
+    let mut harness = MenuHarness::new(size, 1.0, false);
+    harness.update_status = UpdateStatus::Ready("0.3.1".into());
+    harness.can_self_update = false;
+    let board = harness.render(vec![]);
+    assert!(shows_text(&board, "Update 0.3.1 is ready"));
+    assert!(!shows_text(&board, updates_dialog::RESTART_CONTROL));
+    let open = harness.open();
+    assert!(
+        open.controls
+            .iter()
+            .any(|control| control.label == updates_dialog::CHECK_CONTROL)
+    );
+    assert!(
+        !open
+            .controls
+            .iter()
+            .any(|control| control.label == updates_dialog::RESTART_CONTROL)
     );
 }

@@ -38,6 +38,8 @@ pub enum ParentMessage {
 pub enum ChildMessage {
     Refresh { request: u64 },
     SavePreferences(crate::config::Preferences),
+    CheckForUpdates,
+    ApplyUpdateAndRestart,
     Closed { quit: bool },
 }
 
@@ -424,6 +426,23 @@ mod tests {
             };
             assert_eq!(received, status);
         }
+        for message in [
+            ChildMessage::CheckForUpdates,
+            ChildMessage::ApplyUpdateAndRestart,
+        ] {
+            let wire = serde_json::to_string(&message).unwrap();
+            let decoded: ChildMessage = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                std::mem::discriminant(&decoded),
+                std::mem::discriminant(&message)
+            );
+        }
+        let tray_wire =
+            serde_json::to_string(&ParentMessage::Action(TrayAction::CheckForUpdates)).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<ParentMessage>(&tray_wire).unwrap(),
+            ParentMessage::Action(TrayAction::CheckForUpdates)
+        ));
     }
 
     use super::*;

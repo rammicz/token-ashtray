@@ -197,8 +197,11 @@ class UpdateHandoff(unittest.TestCase):
 
     def test_the_app_passes_the_switch_setup_reads(self):
         self.assertIn("WaitAppSwitch = '/WAITAPP';", self.script)
+        self.assertIn("LaunchAppSwitch = '/LAUNCHAPP';", self.script)
+        self.assertIn("Check: ShouldLaunchApp", self.script)
         windows = (ROOT / "src/updates/windows.rs").read_text(encoding="utf-8")
         self.assertIn('pub const WAIT_APP: &str = "/WAITAPP";', windows)
+        self.assertIn('pub const LAUNCH_APP: &str = "/LAUNCHAPP";', windows)
         # Interactive Setup keeps its own running-app check; no AppMutex prompt.
         self.assertNotIn("AppMutex=", self.script)
 

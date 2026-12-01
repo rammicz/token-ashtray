@@ -34,6 +34,8 @@ pub const UNATTENDED: [&str; 5] = [
 ];
 /// Makes the setup wait until every app process has exited (setup.iss).
 pub const WAIT_APP: &str = "/WAITAPP";
+/// Makes the setup relaunch the installed app after upgrading (setup.iss).
+pub const LAUNCH_APP: &str = "/LAUNCHAPP";
 /// While the staged setup is held open, others may read it but not change,
 /// rename or delete it.
 const FILE_SHARE_READ: u32 = 0x1;
@@ -79,6 +81,10 @@ impl Installer for WindowsInstaller {
         arguments.push(quoted("/LOG=", log));
         arguments.push(WAIT_APP.into());
         arguments
+    }
+
+    fn relaunch_argument(&self) -> Option<OsString> {
+        Some(LAUNCH_APP.into())
     }
 
     /// Opens the staged setup so that it cannot change, hashes it through

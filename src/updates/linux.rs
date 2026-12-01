@@ -22,6 +22,8 @@ pub const MARKER: &str = ".token-ashtray-install";
 pub const MARKER_TEXT: &str = "Token Ashtray per-user installation\n";
 /// The setup mode that upgrades an existing installation without a window.
 pub const APPLY_ARGUMENT: &str = "--apply-update";
+/// Asks the setup to relaunch the installed app after upgrading.
+pub const RELAUNCH_ARGUMENT: &str = "--relaunch";
 
 /// The per-user installation under a home directory.
 pub struct LinuxInstaller {
@@ -58,6 +60,10 @@ impl Installer for LinuxInstaller {
     fn arguments(&self, _install: &Path, _log: &Path) -> Vec<OsString> {
         // The setup's layout fixes the installation directory.
         vec![APPLY_ARGUMENT.into()]
+    }
+
+    fn relaunch_argument(&self) -> Option<OsString> {
+        Some(RELAUNCH_ARGUMENT.into())
     }
 
     fn start(

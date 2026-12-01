@@ -179,6 +179,42 @@ async fn loose_copies_installed_releases_and_changed_bytes_are_skipped() {
 }
 
 #[tokio::test]
+async fn update_and_restart_with_updates_off_still_requires_the_verified_artifact() {
+    let staged = Staged::new().await;
+    let restart = |installer: &FakeInstaller| {
+        after_exit_with_mode(
+            &staged.open(),
+            false,
+            Target::LinuxX86_64,
+            v(INSTALLED),
+            Path::new("/opt/token-ashtray/token-ashtray"),
+            installer,
+            ApplyMode::UpdateAndRestart,
+        )
+        .unwrap()
+    };
+    // Changed staged bytes or a changed stored bundle start nothing.
+    let original = fs::read(&staged.path).unwrap();
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    fs::write(&staged.path, changed).unwrap();
+    let installer = FakeInstaller::default();
+    assert_eq!(restart(&installer), Plan::Skip(Skip::NotVerified));
+    fs::write(&staged.path, &original).unwrap();
+    let bundle = staged.dirs.path().join("data").join("accepted-bundle.json");
+    let accepted = fs::read(&bundle).unwrap();
+    fs::write(&bundle, b"{}").unwrap();
+    assert_eq!(restart(&installer), Plan::Skip(Skip::NothingPending));
+    assert!(installer.starts.borrow().is_empty());
+    // The verified artifact starts even with automatic updates off, and the
+    // staging the plain Quit would clear is kept for it.
+    fs::write(&bundle, accepted).unwrap();
+    assert!(matches!(restart(&installer), Plan::Start { .. }));
+    assert_eq!(installer.starts.borrow().len(), 1);
+    assert!(staged.path.exists());
+}
+
+#[tokio::test]
 async fn a_failing_installer_is_retried_a_bounded_number_of_times() {
     let staged = Staged::new().await;
     let installer = FakeInstaller::default();
@@ -516,5 +552,39 @@ mod windows {
         assert_eq!(disabled, Plan::Skip(Skip::Disabled));
         assert!(!staged.path.exists());
         assert!(store.journal().is_none());
+    }
+
+    #[tokio::test]
+    async fn windows_update_and_restart_appends_launch_app_and_detects_eligibility() {
+        let staged = Staged::for_target(Target::WindowsX86_64).await;
+        let install = setup_install(staged.dirs.path());
+        let running = install.join(RUNNING);
+        assert!(can_self_update(&running));
+        let loose = staged.dirs.path().join("loose").join(RUNNING);
+        fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        fs::write(&loose, b"MZ loose").unwrap();
+        assert!(!can_self_update(&loose));
+
+        let store = staged.open();
+        let Plan::Start { arguments, .. } = plan_with_mode(
+            &store,
+            Target::WindowsX86_64,
+            v(INSTALLED),
+            &running,
+            installer().as_ref(),
+            ApplyMode::UpdateAndRestart,
+        ) else {
+            panic!("expected UpdateAndRestart to plan an installer start");
+        };
+        assert_eq!(
+            arguments.last().and_then(|arg| arg.to_str()),
+            Some("/LAUNCHAPP")
+        );
+        assert_eq!(
+            arguments
+                .get(arguments.len() - 2)
+                .and_then(|arg| arg.to_str()),
+            Some("/WAITAPP")
+        );
     }
 }

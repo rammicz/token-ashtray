@@ -32,6 +32,9 @@ fn app(path: std::path::PathBuf) -> AshtrayApp {
         main_visible: true,
 
         about: false,
+        updates_dialog: false,
+        dismissed_update_banner: None,
+        can_self_update: false,
         message: None,
         startup_visibility_applied: true,
         geometry_last_change: None,
@@ -825,4 +828,27 @@ fn only_a_settled_resize_replaces_the_saved_and_preferred_size() {
             "placement-time reports keep it; a settled resize replaces it"
         );
     }
+}
+
+#[test]
+fn update_and_restart_sends_the_final_save_before_the_restart_request_and_close() {
+    let (_dir, mut app, ctx, _sender, messages) = tray_app();
+    app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
+    let _ = ctx.run(Default::default(), |ctx| {
+        app.trigger_apply_update_and_restart(ctx)
+    });
+    let sent: Vec<_> = messages.try_iter().collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                ChildMessage::SavePreferences(_),
+                ChildMessage::ApplyUpdateAndRestart,
+                ChildMessage::Closed { quit: true },
+            ]
+        ),
+        "the host must receive the final save before it can start quitting: {sent:?}"
+    );
+    assert!(app.closed_message_sent);
+    assert_eq!(app.message, None);
 }

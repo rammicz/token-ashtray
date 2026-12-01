@@ -44,6 +44,7 @@ impl Tray {
             autostart_enabled(),
             None,
         );
+        let check_updates = MenuItem::with_id("check_updates", "Check for updates", true, None);
         let about = MenuItem::with_id("about", "About Token Ashtray", true, None);
         let quit = MenuItem::with_id("quit", "Quit", true, None);
         menu.append_items(&[
@@ -51,6 +52,7 @@ impl Tray {
             &open,
             &autostart,
             &PredefinedMenuItem::separator(),
+            &check_updates,
             &about,
             &quit,
         ])
@@ -79,6 +81,7 @@ impl Tray {
             refresh.id().clone(),
             open.id().clone(),
             autostart.id().clone(),
+            check_updates.id().clone(),
             about.id().clone(),
             quit.id().clone(),
         ];
@@ -91,8 +94,10 @@ impl Tray {
             } else if event.id == event_ids[2] {
                 TrayAction::ToggleAutostart
             } else if event.id == event_ids[3] {
-                TrayAction::About
+                TrayAction::CheckForUpdates
             } else if event.id == event_ids[4] {
+                TrayAction::About
+            } else if event.id == event_ids[5] {
                 TrayAction::Quit
             } else {
                 TrayAction::None

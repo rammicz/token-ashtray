@@ -25,7 +25,10 @@ mod windows_theme_refresh;
 use std::sync::{Arc, OnceLock};
 pub use token_ashtray::platform;
 use token_ashtray::platform::instance::{self, Instance, Primary};
-use token_ashtray::updates::{Updater, UpdaterConfig, apply::platform_installer};
+use token_ashtray::updates::{
+    Updater, UpdaterConfig,
+    apply::{Installer, Plan, platform_installer},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Startup<P> {
@@ -107,15 +110,56 @@ fn start_updater(primary: &Primary, notify: Arc<dyn Fn() + Send + Sync>) -> Upda
     Updater::start(primary, UpdaterConfig::production(), enabled, notify)
 }
 
-/// After a normal Quit, hands a verified staged update to the installer.
+/// After Quit, hands a verified staged update to the installer.
 fn apply_after_exit(updater: Updater) {
-    let Some(installer) = platform_installer() else {
-        return;
-    };
-    let result = std::env::current_exe()
-        .and_then(|running| updater.after_exit(installer.as_ref(), &running));
-    if let Err(error) = result {
-        eprintln!("Token Ashtray: the downloaded update was not started: {error}");
+    finish_after_exit(
+        updater,
+        platform_installer(),
+        std::env::current_exe(),
+        relaunch_app,
+    );
+}
+
+/// Applies the staged update after exit. When the user chose "Update &
+/// restart" but no installer started, for example because the staged bytes
+/// no longer verify, `relaunch` starts this app again so the user is not
+/// left without it. A started installer relaunches the app itself.
+fn finish_after_exit(
+    updater: Updater,
+    installer: Option<Box<dyn Installer>>,
+    running: std::io::Result<std::path::PathBuf>,
+    relaunch: impl FnOnce(),
+) {
+    let restart = updater.restart_requested();
+    let started = installer.is_some_and(|installer| {
+        match running.and_then(|running| updater.after_exit(installer.as_ref(), &running)) {
+            Ok(plan) => matches!(plan, Plan::Start { .. }),
+            Err(error) => {
+                eprintln!("Token Ashtray: the downloaded update was not started: {error}");
+                false
+            }
+        }
+    });
+    if restart && !started {
+        relaunch();
+    }
+}
+
+/// Starts this executable again as a separate process. It waits for this
+/// instance's guard and then opens the board.
+fn relaunch_app() {
+    let started = std::env::current_exe().and_then(|exe| {
+        let mut command = std::process::Command::new(exe);
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        command.spawn().map(drop)
+    });
+    if let Err(error) = started {
+        eprintln!("Token Ashtray: could not restart after the update was not started: {error}");
     }
 }
 
@@ -355,5 +399,65 @@ mod startup_tests {
         )
         .unwrap_err();
         assert_eq!(error, "did not respond");
+    }
+}
+
+#[cfg(test)]
+mod after_exit_tests {
+    use super::finish_after_exit;
+    use std::cell::Cell;
+    use std::sync::Arc;
+    use token_ashtray::platform::instance::Primary;
+    use token_ashtray::updates::{
+        Updater, UpdaterConfig,
+        apply::{Installer, platform_installer},
+    };
+
+    /// An updater that cannot apply anything, so Quit starts no installer.
+    fn inert() -> Updater {
+        Updater::start(
+            &Primary::unguarded(),
+            UpdaterConfig::inert(),
+            false,
+            Arc::new(|| {}),
+        )
+    }
+
+    fn relaunches(
+        restart: bool,
+        installer: Option<Box<dyn Installer>>,
+        running: std::io::Result<std::path::PathBuf>,
+    ) -> u32 {
+        let updater = inert();
+        if restart {
+            updater.request_apply_and_restart();
+        }
+        let count = Cell::new(0);
+        finish_after_exit(updater, installer, running, || count.set(count.get() + 1));
+        count.get()
+    }
+
+    #[test]
+    fn update_and_restart_that_starts_no_installer_relaunches_the_app() {
+        let running = || std::env::current_exe();
+        assert_eq!(relaunches(true, platform_installer(), running()), 1);
+        assert_eq!(relaunches(true, None, running()), 1);
+        assert_eq!(
+            relaunches(
+                true,
+                platform_installer(),
+                Err(std::io::Error::other("no executable path"))
+            ),
+            1
+        );
+    }
+
+    #[test]
+    fn plain_quit_never_relaunches_the_app() {
+        assert_eq!(
+            relaunches(false, platform_installer(), std::env::current_exe()),
+            0
+        );
+        assert_eq!(relaunches(false, None, std::env::current_exe()), 0);
     }
 }

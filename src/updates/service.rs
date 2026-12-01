@@ -5,13 +5,16 @@
 //! check or download in flight and stops further requests.
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::apply::{self, Installer, Plan};
+use super::apply::{self, ApplyMode, Installer, Plan};
 use super::store::{Journal, Store, StoreError};
 use super::transport::Transport;
 use super::updater::{CheckError, Outcome, check_once};
@@ -231,15 +234,22 @@ struct QuitInputs {
     target: Target,
 }
 
-/// Runs checks on its own thread while enabled. Dropping it stops the thread
-/// and cancels any check in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Control {
+    enabled: bool,
+    manual_check: u64,
+}
+
+/// Runs checks on its own thread while enabled or when manually requested.
+/// Dropping it stops the thread and cancels any check in flight.
 pub struct Updater {
-    enabled: watch::Sender<bool>,
+    control: watch::Sender<Control>,
     status: Arc<RwLock<UpdateStatus>>,
     thread: std::thread::JoinHandle<()>,
     /// `None` when updates cannot run.
     quit: Option<QuitInputs>,
     installed: Version,
+    apply_on_restart: AtomicBool,
 }
 
 impl Updater {
@@ -253,7 +263,10 @@ impl Updater {
         enabled: bool,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let (sender, receiver) = watch::channel(enabled);
+        let (sender, receiver) = watch::channel(Control {
+            enabled,
+            manual_check: 0,
+        });
         let status = Arc::new(RwLock::new(UpdateStatus::Off));
         let quit = config.ready().ok().map(|ready| QuitInputs {
             state: ready.state.to_owned(),
@@ -281,20 +294,42 @@ impl Updater {
             })
             .expect("spawn the updater thread");
         Self {
-            enabled: sender,
+            control: sender,
             status,
             thread,
             quit,
             installed,
+            apply_on_restart: AtomicBool::new(false),
         }
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.send_if_modified(|current| {
-            let changed = *current != enabled;
-            *current = enabled;
+        self.control.send_if_modified(|current| {
+            let changed = current.enabled != enabled;
+            current.enabled = enabled;
             changed
         });
+    }
+
+    /// Runs a single update check now, whether or not automatic background
+    /// checks are enabled. Duplicate calls while a check is already running
+    /// do not cancel the check in flight.
+    pub fn check_now(&self) {
+        self.control.send_modify(|current| {
+            current.manual_check = current.manual_check.wrapping_add(1);
+        });
+    }
+
+    /// Marks the upcoming exit as an explicit "Update & restart", so
+    /// [`Self::after_exit`] applies the verified staged release and asks the
+    /// installer to relaunch Token Ashtray even when automatic checks are off.
+    pub fn request_apply_and_restart(&self) {
+        self.apply_on_restart.store(true, Ordering::Release);
+    }
+
+    /// Whether the user chose "Update & restart" for this exit.
+    pub fn restart_requested(&self) -> bool {
+        self.apply_on_restart.load(Ordering::Acquire)
     }
 
     pub fn status(&self) -> UpdateStatus {
@@ -304,12 +339,27 @@ impl Updater {
     /// The step after the app quits. It first stops the updater thread, so a
     /// check in flight is cancelled and releases the store. Then it
     /// re-verifies the pending release offline and hands its staged installer
-    /// to `installer` while updates are on, or clears staging when they are
-    /// off. `running` is this executable.
+    /// to `installer` while updates are on (or when [`Self::request_apply_and_restart`]
+    /// was called), or clears staging when they are off. `running` is this
+    /// executable.
     pub fn after_exit(self, installer: &dyn Installer, running: &Path) -> io::Result<Plan> {
-        let enabled = *self.enabled.borrow();
+        let mode = if self.restart_requested() {
+            ApplyMode::UpdateAndRestart
+        } else {
+            ApplyMode::OnQuit
+        };
+        self.finish(installer, running, mode)
+    }
+
+    pub fn finish(
+        self,
+        installer: &dyn Installer,
+        running: &Path,
+        mode: ApplyMode,
+    ) -> io::Result<Plan> {
+        let enabled = self.control.borrow().enabled;
         let Self {
-            enabled: sender,
+            control: sender,
             thread,
             quit,
             installed,
@@ -320,54 +370,103 @@ impl Updater {
         let Some(quit) = quit else {
             return Ok(Plan::Skip(apply::Skip::Unavailable));
         };
-        if !enabled && !quit.staging.exists() {
+        if mode == ApplyMode::OnQuit && !enabled && !quit.staging.exists() {
             // Never opted in: nothing to clear, so create no update files.
             return Ok(Plan::Skip(apply::Skip::Disabled));
         }
         let Some(store) = Store::open(&quit.state, &quit.staging)? else {
             return Ok(Plan::Skip(apply::Skip::Unavailable));
         };
-        apply::after_exit(&store, enabled, quit.target, installed, running, installer)
+        apply::after_exit_with_mode(
+            &store,
+            enabled,
+            quit.target,
+            installed,
+            running,
+            installer,
+            mode,
+        )
     }
 }
 
-/// Waits for a setting change; false once the [`Updater`] is dropped.
-async fn changed(enabled: &mut watch::Receiver<bool>) -> bool {
-    enabled.changed().await.is_ok()
+/// Waits for a control change; `None` once the [`Updater`] is dropped.
+async fn wait_control(control: &mut watch::Receiver<Control>) -> Option<Control> {
+    control.changed().await.ok()?;
+    Some(*control.borrow_and_update())
 }
 
 async fn run(
     mut config: UpdaterConfig,
-    mut enabled: watch::Receiver<bool>,
+    mut control: watch::Receiver<Control>,
     publish: impl Fn(UpdateStatus),
 ) {
+    let mut state = *control.borrow_and_update();
+    // `manual_check` starts at 0 in `Updater::start`; starting at 0 ensures a
+    // `check_now()` issued before the thread reaches `run` is never lost.
+    let mut seen_manual = 0;
+    let mut was_enabled = state.enabled;
+    if !state.enabled {
+        publish(UpdateStatus::Off);
+    }
     loop {
-        if !*enabled.borrow_and_update() {
-            publish(UpdateStatus::Off);
-            if !changed(&mut enabled).await {
-                return;
+        let manual = state.manual_check != seen_manual;
+        if !state.enabled && !manual {
+            if was_enabled {
+                publish(UpdateStatus::Off);
+                was_enabled = false;
             }
+            let Some(next) = wait_control(&mut control).await else {
+                return;
+            };
+            state = next;
             continue;
         }
+        seen_manual = state.manual_check;
+        was_enabled = state.enabled;
         if config.ready().is_ok() {
             publish(UpdateStatus::Checking);
         }
-        // A setting change cancels the check, including its download.
-        tokio::select! {
-            status = config.check() => publish(status),
-            alive = changed(&mut enabled) => {
-                if !alive {
-                    return;
+        // Opting out cancels an in-flight check/download; dropping the Updater
+        // stops the thread. A duplicate check_now() while checking is ignored.
+        let mut check = std::pin::pin!(config.check());
+        let outcome = loop {
+            tokio::select! {
+                status = &mut check => break Some(status),
+                next = wait_control(&mut control) => {
+                    let Some(next) = next else {
+                        return;
+                    };
+                    let turned_off = was_enabled && !next.enabled;
+                    let turned_on = !was_enabled && next.enabled;
+                    state = next;
+                    seen_manual = state.manual_check;
+                    if turned_off {
+                        break None;
+                    }
+                    if turned_on {
+                        was_enabled = true;
+                    }
                 }
-                continue;
             }
+        };
+        let Some(status) = outcome else {
+            continue;
+        };
+        publish(status);
+        if !state.enabled {
+            let Some(next) = wait_control(&mut control).await else {
+                return;
+            };
+            state = next;
+            continue;
         }
         tokio::select! {
             () = tokio::time::sleep(CHECK_INTERVAL) => {}
-            alive = changed(&mut enabled) => {
-                if !alive {
+            next = wait_control(&mut control) => {
+                let Some(next) = next else {
                     return;
-                }
+                };
+                state = next;
             }
         }
     }

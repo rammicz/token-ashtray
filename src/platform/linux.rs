@@ -232,6 +232,7 @@ impl ksni::Tray for StatusNotifierTray {
             }
             .into(),
             MenuItem::Separator,
+            action("Check for updates", TrayAction::CheckForUpdates),
             action("About Token Ashtray", TrayAction::About),
             action("Quit", TrayAction::Quit),
         ]

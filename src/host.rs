@@ -175,6 +175,17 @@ pub(crate) fn run_with_poller(
                             ui.send(ParentMessage::PreferencesSaveFailed(error.to_string()));
                         }
                     }
+                    ChildMessage::CheckForUpdates => {
+                        if let Some(updater) = updater {
+                            updater.check_now();
+                        }
+                    }
+                    // The Closed { quit: true } that follows ends the loop.
+                    ChildMessage::ApplyUpdateAndRestart => {
+                        if let Some(updater) = updater {
+                            updater.request_apply_and_restart();
+                        }
+                    }
                     ChildMessage::Closed { quit } => {
                         ui.closing_to_tray = !quit;
                         quitting |= quit;
@@ -240,6 +251,12 @@ pub(crate) fn run_with_poller(
                         eprintln!("Token Ashtray: could not change autostart: {error}");
                     }
                     tray.sync();
+                }
+                TrayAction::CheckForUpdates => {
+                    if let Some(updater) = updater {
+                        updater.check_now();
+                    }
+                    pending = Some(TrayAction::CheckForUpdates);
                 }
                 action => pending = Some(action),
             }

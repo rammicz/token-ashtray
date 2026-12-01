@@ -9,7 +9,9 @@ use std::{
 };
 
 // The app's updater shares these, so it recognizes the installation it may update.
-use token_ashtray::updates::linux::{APP, APPLY_ARGUMENT, INSTALL_DIR, MARKER, MARKER_TEXT};
+use token_ashtray::updates::linux::{
+    APP, APPLY_ARGUMENT, INSTALL_DIR, MARKER, MARKER_TEXT, RELAUNCH_ARGUMENT,
+};
 const SETUP: &str = "token-ashtray-setup";
 const ICON: &str = "token-ashtray-256.png";
 const MAGIC: &[u8] = b"TOKEN-ASHTRAY-SETUP-v1\n";
@@ -605,15 +607,42 @@ impl eframe::App for SetupApp {
         });
     }
 }
+/// The headless `--apply-update` mode. With `relaunch` ("Update & restart"),
+/// `launch` starts the installed app afterwards whether or not the upgrade
+/// succeeded: a failed upgrade rolls back and keeps the previous app, and
+/// that app reports the failure, so the user is never left without it.
+fn apply_update(
+    payload: Result<Payload>,
+    layout: Result<Layout>,
+    relaunch: bool,
+    launch: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<Updated> {
+    let layout = layout?;
+    let updated = payload.and_then(|payload| layout.update(&payload));
+    if relaunch && let Err(error) = launch(&layout.destination.join(APP)) {
+        eprintln!("Token Ashtray update: could not relaunch app: {error}");
+    }
+    updated
+}
 pub fn run() -> eframe::Result<()> {
     let executable = std::env::current_exe()
         .and_then(fs::read)
         .map_err(|e| e.to_string())
         .and_then(Payload::parse);
     if std::env::args().any(|a| a == APPLY_ARGUMENT) {
-        let result = executable
-            .and_then(|payload| Layout::from_environment()?.update(&payload))
-            .map_err(|error| format!("Token Ashtray update was not applied: {error}"));
+        let relaunch = std::env::args().any(|a| a == RELAUNCH_ARGUMENT);
+        let result = apply_update(executable, Layout::from_environment(), relaunch, |app| {
+            use std::os::unix::process::CommandExt;
+            use std::process::{Command, Stdio};
+            Command::new(app)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .map(drop)
+        })
+        .map_err(|error| format!("Token Ashtray update was not applied: {error}"));
         return match result {
             Ok(updated) => {
                 eprintln!("Token Ashtray update: {updated:?}");
@@ -663,6 +692,41 @@ pub fn run() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_and_restart_relaunches_the_installed_app_even_when_the_upgrade_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = payload();
+        layout(tmp.path()).install(&old).unwrap();
+        let app = layout(tmp.path()).destination.join(APP);
+        let launched = |payload: Result<Payload>, relaunch: bool| {
+            let mut started = Vec::new();
+            let result = apply_update(payload, Ok(layout(tmp.path())), relaunch, |app| {
+                started.push(app.to_owned());
+                Ok(())
+            });
+            (result, started)
+        };
+        // A successful upgrade starts the new app.
+        let new = payload_with_app(b"ELFnew approved executable");
+        let (result, started) = launched(Ok(new), true);
+        assert_eq!(result, Ok(Updated::Installed));
+        assert_eq!(started, [app.clone()]);
+        // A failed upgrade leaves the previous app in place and still starts it.
+        let (result, started) = launched(Err("damaged setup payload".into()), true);
+        assert!(result.unwrap_err().contains("damaged setup payload"));
+        assert_eq!(started, [app.clone()]);
+        // Plain Quit never relaunches.
+        let (_, started) = launched(Ok(payload()), false);
+        assert!(started.is_empty());
+        // Without a known installation there is nothing to start.
+        let mut started = Vec::new();
+        let result = apply_update(Ok(payload()), Err("HOME is not set".into()), true, |app| {
+            started.push(app.to_owned());
+            Ok(())
+        });
+        assert_eq!(result, Err("HOME is not set".into()));
+        assert!(started.is_empty());
+    }
     fn payload() -> Payload {
         payload_with_app(b"\x7fELFapproved executable")
     }

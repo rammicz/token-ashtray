@@ -76,6 +76,9 @@ pub(super) fn app(path: std::path::PathBuf, sender: SyncSender<ChildMessage>) ->
         main_visible: false,
 
         about: false,
+        updates_dialog: false,
+        dismissed_update_banner: None,
+        can_self_update: false,
         message: None,
         startup_visibility_applied: true,
         geometry_last_change: None,

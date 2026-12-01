@@ -302,3 +302,81 @@ fn release_builds_embed_production_root_not_test_root() {
     let text = std::str::from_utf8(root.canonical_json()).unwrap();
     assert!(!text.contains("04279c682d363f3f8dd4457c5d146448e8b57146c95c6e8b063c2efb2a03b974"));
 }
+
+#[cfg(not(feature = "qa-offline-update"))]
+#[test]
+fn manual_check_runs_once_while_auto_updates_are_off_and_allows_restart_apply() {
+    struct RecordingInstaller;
+    impl crate::updates::apply::Installer for RecordingInstaller {
+        fn locate(&self, running: &Path) -> Option<PathBuf> {
+            Some(running.parent().unwrap().to_owned())
+        }
+        fn installed(&self, _install: &Path, _record: &crate::updates::ArtifactRecord) -> bool {
+            false
+        }
+        fn arguments(&self, install: &Path, log: &Path) -> Vec<std::ffi::OsString> {
+            vec![install.as_os_str().to_owned(), log.as_os_str().to_owned()]
+        }
+        fn relaunch_argument(&self) -> Option<std::ffi::OsString> {
+            Some("--relaunch".into())
+        }
+        fn start(
+            &self,
+            _: &Path,
+            _: &crate::updates::ArtifactRecord,
+            _: &[std::ffi::OsString],
+            _: &Path,
+        ) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dirs = tempfile::tempdir().unwrap();
+    let server = feed(Duration::ZERO);
+    let updater = start(config(&server, &dirs, Some(root_v1())), false);
+    thread::sleep(QUIET);
+    assert_eq!(updater.status(), UpdateStatus::Off);
+    assert!(server.paths().is_empty());
+
+    // Explicit "Check for updates" checks once even with automatic updates off.
+    updater.check_now();
+    wait_for(&updater, &UpdateStatus::Ready("0.2.2".into()));
+    let requests = server.paths().len();
+    thread::sleep(QUIET);
+    assert_eq!(server.paths().len(), requests);
+    assert_eq!(updater.status(), UpdateStatus::Ready("0.2.2".into()));
+
+    // Explicit "Update & restart" applies the staged update with the relaunch switch.
+    updater.request_apply_and_restart();
+    let Plan::Start { arguments, .. } = updater
+        .after_exit(&RecordingInstaller, Path::new("/opt/token-ashtray/app"))
+        .unwrap()
+    else {
+        panic!("expected UpdateAndRestart to start the verified installer");
+    };
+    assert_eq!(
+        arguments.last().and_then(|arg| arg.to_str()),
+        Some("--relaunch")
+    );
+}
+
+#[cfg(not(feature = "qa-offline-update"))]
+#[test]
+fn duplicate_manual_check_does_not_cancel_an_in_flight_download() {
+    let dirs = tempfile::tempdir().unwrap();
+    let server = feed(Duration::from_millis(400));
+    let updater = start(config(&server, &dirs, Some(root_v1())), false);
+    updater.check_now();
+    until("the download starts", || {
+        server.paths().contains(&path(ARTIFACT))
+    });
+    // Clicking "Check for updates" again while downloading must not cancel it.
+    updater.check_now();
+    wait_for(&updater, &UpdateStatus::Ready("0.2.2".into()));
+    let artifact_downloads = server
+        .paths()
+        .iter()
+        .filter(|requested| *requested == &path(ARTIFACT))
+        .count();
+    assert_eq!(artifact_downloads, 1);
+}

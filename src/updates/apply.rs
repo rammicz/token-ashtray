@@ -21,6 +21,17 @@ pub(super) fn exhausted(failed: u32) -> bool {
     failed >= MAX_ATTEMPTS
 }
 
+/// Whether the app is exiting normally or restarting to apply an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyMode {
+    /// Normal Quit: apply only when automatic updates are enabled; otherwise
+    /// clear staging. Does not relaunch.
+    OnQuit,
+    /// Explicit "Update & restart": apply the verified staged release even if
+    /// automatic background checks are off, and ask the installer to relaunch.
+    UpdateAndRestart,
+}
+
 /// The platform part of applying an update.
 pub trait Installer {
     /// The installation directory `running` belongs to, if this installer
@@ -30,6 +41,11 @@ pub trait Installer {
     fn installed(&self, install: &Path, record: &ArtifactRecord) -> bool;
     /// The arguments that run the verified installer unattended for it.
     fn arguments(&self, install: &Path, log: &Path) -> Vec<OsString>;
+    /// Optional extra argument asking the installer to relaunch the app once
+    /// the upgrade succeeds.
+    fn relaunch_argument(&self) -> Option<OsString> {
+        None
+    }
     /// Starts the installer so that it outlives this process. `record` is
     /// the signed artifact `program` must still match when it starts.
     fn start(
@@ -50,6 +66,12 @@ pub fn platform_installer() -> Option<Box<dyn Installer>> {
     return Some(Box::new(super::windows::WindowsInstaller));
     #[cfg(not(any(target_os = "linux", windows)))]
     None
+}
+
+/// Whether `running` belongs to a setup-managed installation that this
+/// platform's installer can upgrade in place.
+pub fn can_self_update(running: &Path) -> bool {
+    platform_installer().is_some_and(|installer| installer.locate(running).is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,12 +106,31 @@ pub enum Plan {
 
 /// Decides what to do at Quit without changing anything. Cheap checks come
 /// before hashing the installed app and the staged artifact.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn plan(
     store: &Store,
     target: Target,
     installed: Version,
     running: &Path,
     installer: &dyn Installer,
+) -> Plan {
+    plan_with_mode(
+        store,
+        target,
+        installed,
+        running,
+        installer,
+        ApplyMode::OnQuit,
+    )
+}
+
+pub(super) fn plan_with_mode(
+    store: &Store,
+    target: Target,
+    installed: Version,
+    running: &Path,
+    installer: &dyn Installer,
+    mode: ApplyMode,
 ) -> Plan {
     let Some(record) = store.pending(target, installed) else {
         return Plan::Skip(Skip::NothingPending);
@@ -115,8 +156,14 @@ pub(super) fn plan(
         return Plan::Skip(Skip::NotVerified);
     };
     let log = store.apply_log(version, attempt);
+    let mut arguments = installer.arguments(&install, &log);
+    if mode == ApplyMode::UpdateAndRestart
+        && let Some(relaunch) = installer.relaunch_argument()
+    {
+        arguments.push(relaunch);
+    }
     Plan::Start {
-        arguments: installer.arguments(&install, &log),
+        arguments,
         program,
         record: Box::new(record),
         log,
@@ -126,6 +173,7 @@ pub(super) fn plan(
 
 /// Plans and carries out the Quit-time step: clears staging when updates are
 /// off, or journals the attempt and then starts the installer.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn after_exit(
     store: &Store,
     enabled: bool,
@@ -134,13 +182,33 @@ pub(super) fn after_exit(
     running: &Path,
     installer: &dyn Installer,
 ) -> io::Result<Plan> {
+    after_exit_with_mode(
+        store,
+        enabled,
+        target,
+        installed,
+        running,
+        installer,
+        ApplyMode::OnQuit,
+    )
+}
+
+pub(super) fn after_exit_with_mode(
+    store: &Store,
+    enabled: bool,
+    target: Target,
+    installed: Version,
+    running: &Path,
+    installer: &dyn Installer,
+    mode: ApplyMode,
+) -> io::Result<Plan> {
     store.settle_journal(installed)?;
     store.remove_settled_reports(installed);
-    if !enabled {
+    if !enabled && mode == ApplyMode::OnQuit {
         store.clean_staging(None)?;
         return Ok(Plan::Skip(Skip::Disabled));
     }
-    let plan = plan(store, target, installed, running, installer);
+    let plan = plan_with_mode(store, target, installed, running, installer, mode);
     if let Plan::Start {
         program,
         record,

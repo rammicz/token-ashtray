@@ -163,6 +163,7 @@ pub enum TrayAction {
     Refresh,
     OpenBoard,
     ToggleAutostart,
+    CheckForUpdates,
     About,
     Quit,
 }

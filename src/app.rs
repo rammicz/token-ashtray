@@ -2,6 +2,7 @@ mod about;
 mod author_youtube;
 mod refresh_feedback;
 mod theme;
+mod updates_dialog;
 use theme::palette;
 #[path = "ui_icons.rs"]
 mod ui_icons;
@@ -542,6 +543,10 @@ struct BoardAction {
     theme_preference: Option<ThemePreference>,
     author_youtube_visited: bool,
     updates_enabled: Option<bool>,
+    check_for_updates: bool,
+    apply_update: bool,
+    open_updates_dialog: bool,
+    dismiss_update_banner: Option<String>,
 }
 
 #[derive(Clone)]
@@ -618,6 +623,9 @@ pub struct AshtrayApp {
     root_restore: PositionRestore,
     main_visible: bool,
     about: bool,
+    updates_dialog: bool,
+    dismissed_update_banner: Option<String>,
+    can_self_update: bool,
     message: Option<String>,
     startup_visibility_applied: bool,
     geometry_last_change: Option<Instant>,
@@ -626,6 +634,12 @@ pub struct AshtrayApp {
     received_first_action: bool,
     closed_message_sent: bool,
     refresh_feedback: refresh_feedback::Feedback,
+}
+
+fn current_exe_can_self_update() -> bool {
+    std::env::current_exe()
+        .ok()
+        .is_some_and(|exe| token_ashtray::updates::apply::can_self_update(&exe))
 }
 
 fn save_failure_message(error: &dyn std::fmt::Display) -> String {
@@ -793,6 +807,9 @@ impl AshtrayApp {
             root_restore: PositionRestore::default(),
             main_visible,
             about: false,
+            updates_dialog: false,
+            dismissed_update_banner: None,
+            can_self_update: current_exe_can_self_update(),
             message,
             startup_visibility_applied: false,
             geometry_last_change: None,
@@ -829,6 +846,29 @@ impl AshtrayApp {
         } else {
             UpdateStatus::Off
         }
+    }
+
+    fn trigger_update_check(&mut self) {
+        if let Some(connection) = &self.connection {
+            connection.send(ChildMessage::CheckForUpdates);
+        } else if let Some(updater) = &self.updater {
+            updater.check_now();
+        }
+    }
+
+    fn trigger_apply_update_and_restart(&mut self, ctx: &Context) {
+        // The final save goes first, so it lands before the host quits and
+        // the installer starts.
+        self.persist();
+        if let Some(connection) = &self.connection {
+            // The host quits on the Closed that follows the request.
+            connection.send(ChildMessage::ApplyUpdateAndRestart);
+            connection.send(ChildMessage::Closed { quit: true });
+            self.closed_message_sent = true;
+        } else if let Some(updater) = &self.updater {
+            updater.request_apply_and_restart();
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
     pub fn new_remote(
@@ -874,6 +914,9 @@ impl AshtrayApp {
             root_restore: PositionRestore::default(),
             main_visible: false,
             about: false,
+            updates_dialog: false,
+            dismissed_update_banner: None,
+            can_self_update: current_exe_can_self_update(),
             message: None,
             startup_visibility_applied: false,
             geometry_last_change: None,
@@ -1053,6 +1096,15 @@ impl AshtrayApp {
                     }
                 }
             }
+            TrayAction::CheckForUpdates => {
+                // In tray-host mode the host already started the check before
+                // forwarding this action to the UI child.
+                if !self.remote {
+                    self.trigger_update_check();
+                }
+                self.show_main(ctx);
+                self.updates_dialog = true;
+            }
             TrayAction::About => {
                 self.show_main(ctx);
                 self.about = true;
@@ -1223,6 +1275,8 @@ impl eframe::App for AshtrayApp {
         self.update_tray_snapshot(&cards);
         let before = self.root.pinned;
         let update_status = self.update_status();
+        let can_self_update = self.can_self_update;
+        let dismissed_banner = self.dismissed_update_banner.as_deref();
         let mut action = egui::CentralPanel::default()
             .show(ctx, |ui| {
                 if !self.main_visible {
@@ -1231,12 +1285,14 @@ impl eframe::App for AshtrayApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        draw_board_with_updates(
+                        draw_board_with_update_options(
                             ui,
                             "Token Ashtray",
                             &cards,
                             &board_preferences,
                             &update_status,
+                            can_self_update,
+                            dismissed_banner,
                             platform::pin_supported(),
                             &mut self.root.pinned,
                             &mut self.root.compact,
@@ -1259,11 +1315,47 @@ impl eframe::App for AshtrayApp {
         let changed = action.changed || action.refresh;
         let tray_about = std::mem::take(&mut self.about);
         let open_about = action.about || tray_about;
+        let tray_updates = std::mem::take(&mut self.updates_dialog);
+        let open_updates = tray_updates || action.open_updates_dialog || action.check_for_updates;
+        let mut check_for_updates = action.check_for_updates;
+        let mut apply_update = action.apply_update;
+        if let Some(version) = action.dismiss_update_banner.take() {
+            self.dismissed_update_banner = Some(version);
+        }
         self.apply(action);
         if changed {
             self.state.request_repaint(ctx);
         }
         about::show(ctx, open_about);
+        let current_updates_enabled = self
+            .board_preferences
+            .read()
+            .expect("board preferences lock")
+            .updates_enabled;
+        let dialog_action = updates_dialog::show(
+            ctx,
+            open_updates,
+            &update_status,
+            current_updates_enabled,
+            self.can_self_update,
+        );
+        if let Some(enabled) = dialog_action.updates_enabled {
+            self.apply(BoardAction {
+                updates_enabled: Some(enabled),
+                changed: true,
+                ..Default::default()
+            });
+            self.state.request_repaint(ctx);
+        }
+        check_for_updates |= dialog_action.check_now;
+        apply_update |= dialog_action.apply_and_restart;
+        if check_for_updates {
+            self.trigger_update_check();
+            self.state.request_repaint(ctx);
+        }
+        if apply_update {
+            self.trigger_apply_update_and_restart(ctx);
+        }
         if let Some(message) = &self.message {
             let mut open = true;
             egui::Window::new("Token Ashtray")
@@ -1782,6 +1874,7 @@ fn draw_board(
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 fn draw_board_with_updates(
     ui: &mut egui::Ui,
@@ -1789,6 +1882,33 @@ fn draw_board_with_updates(
     cards: &[ProviderCard],
     prefs: &crate::config::BoardPreferences,
     update_status: &UpdateStatus,
+    pin_supported: bool,
+    pinned: &mut bool,
+    compact: &mut bool,
+) -> BoardAction {
+    draw_board_with_update_options(
+        ui,
+        window_title,
+        cards,
+        prefs,
+        update_status,
+        true,
+        None,
+        pin_supported,
+        pinned,
+        compact,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_board_with_update_options(
+    ui: &mut egui::Ui,
+    window_title: &str,
+    cards: &[ProviderCard],
+    prefs: &crate::config::BoardPreferences,
+    update_status: &UpdateStatus,
+    can_self_update: bool,
+    dismissed_update_banner: Option<&str>,
     pin_supported: bool,
     pinned: &mut bool,
     compact: &mut bool,
@@ -2118,6 +2238,34 @@ fn draw_board_with_updates(
                                         }
                                         ui.label(egui::RichText::new(UPDATE_EXPLANATION).small());
                                         ui.label(update_status_text(update_status));
+                                        let checking =
+                                            matches!(update_status, UpdateStatus::Checking);
+                                        let check_button = ui.add_enabled(
+                                            !checking,
+                                            egui::Button::new(updates_dialog::CHECK_CONTROL),
+                                        );
+                                        settings_control(
+                                            &check_button,
+                                            updates_dialog::CHECK_CONTROL,
+                                        );
+                                        if check_button.clicked() {
+                                            action.check_for_updates = true;
+                                            ui.close_menu();
+                                        }
+                                        if updates_dialog::ready_version(update_status).is_some()
+                                            && can_self_update
+                                        {
+                                            let restart_button =
+                                                ui.button(updates_dialog::RESTART_CONTROL);
+                                            settings_control(
+                                                &restart_button,
+                                                updates_dialog::RESTART_CONTROL,
+                                            );
+                                            if restart_button.clicked() {
+                                                action.apply_update = true;
+                                                ui.close_menu();
+                                            }
+                                        }
                                     })
                             })
                             .inner;
@@ -2139,6 +2287,13 @@ fn draw_board_with_updates(
                         settings.response.rect,
                         ui.style().interact(&settings.response).fg_stroke.color,
                     );
+                    if updates_dialog::ready_version(update_status).is_some() {
+                        ui.painter().circle_filled(
+                            settings.response.rect.center() + egui::vec2(8.0, -7.0),
+                            2.5,
+                            palette(ui.ctx()).blue,
+                        );
+                    }
                     settings.response.clone().on_hover_text("Window settings");
                     settings.response.widget_info(|| {
                         egui::WidgetInfo::labeled(
@@ -2259,6 +2414,13 @@ fn draw_board_with_updates(
             });
         });
     ui.add_space(2.0);
+    let banner =
+        updates_dialog::draw_banner(ui, update_status, can_self_update, dismissed_update_banner);
+    action.apply_update |= banner.apply_and_restart;
+    action.open_updates_dialog |= banner.open_dialog;
+    if banner.dismiss.is_some() {
+        action.dismiss_update_banner = banner.dismiss;
+    }
     let (mut available, mut unavailable): (Vec<_>, Vec<_>) = shown.into_iter().partition(|card| {
         matches!(
             card.effective_status(prefs.refresh_secs),
@@ -5241,6 +5403,9 @@ mod quota_display_tests {
                 main_visible: true,
 
                 about: false,
+                updates_dialog: false,
+                dismissed_update_banner: None,
+                can_self_update: false,
                 message: None,
                 startup_visibility_applied: false,
                 geometry_last_change: None,
