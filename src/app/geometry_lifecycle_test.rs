@@ -449,6 +449,53 @@ fn disconnected_host_save_reports_failure_in_board_message() {
 }
 
 #[test]
+fn save_after_host_stdin_eof_reports_failure_instead_of_queueing() {
+    let (_dir, mut app, _ctx, _sender, messages) = tray_app();
+    app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
+    app.connection
+        .as_ref()
+        .unwrap()
+        .mark_disconnected_for_test();
+    app.persist();
+    assert_eq!(
+        app.message.as_deref(),
+        Some("Could not save board preferences: tray connection lost")
+    );
+    assert!(!app.preferences_save_pending);
+    assert!(
+        messages.try_recv().is_err(),
+        "a save to a lost host must not be queued as if it were sent"
+    );
+}
+
+#[test]
+fn pending_save_reports_failure_once_host_disconnects() {
+    let (_dir, mut app, _ctx, _sender, _messages) = tray_app();
+    let sender = app.connection.as_ref().unwrap().sender();
+    while sender
+        .try_send(ChildMessage::Refresh { request: 0 })
+        .is_ok()
+    {}
+    app.preferences_sender = Some(sender);
+    app.persist();
+    assert!(
+        app.preferences_save_pending,
+        "a full queue keeps the save pending"
+    );
+    assert_eq!(app.message, None);
+    app.connection
+        .as_ref()
+        .unwrap()
+        .mark_disconnected_for_test();
+    app.persist();
+    assert_eq!(
+        app.message.as_deref(),
+        Some("Could not save board preferences: tray connection lost")
+    );
+    assert!(!app.preferences_save_pending);
+}
+
+#[test]
 fn standalone_save_failure_is_shown_in_the_board_message() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

@@ -89,6 +89,12 @@ impl UiConnection {
         )
     }
 
+    /// Simulates stdin EOF: the host is gone but the outgoing queue still accepts messages.
+    #[cfg(test)]
+    pub(crate) fn mark_disconnected_for_test(&self) {
+        self.disconnected.store(true, Ordering::Release);
+    }
+
     pub fn from_stdio() -> Self {
         let board = Arc::new(RwLock::new(BTreeMap::new()));
         let feedback = Arc::new(RwLock::new(RefreshSnapshot::default()));

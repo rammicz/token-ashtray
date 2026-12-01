@@ -892,7 +892,16 @@ impl AshtrayApp {
             .expect("board preferences lock")
             .clone();
         self.config.preferences_mut().window = self.root.clone();
-        if let Some(sender) = &self.preferences_sender {
+        // Stdin EOF marks the host gone while the outgoing queue still accepts
+        // messages, so a save queued now would be lost without a report.
+        let host_lost = self
+            .connection
+            .as_ref()
+            .is_some_and(|connection| connection.disconnected());
+        if host_lost && self.preferences_sender.is_some() {
+            self.message = Some(save_failure_message(&"tray connection lost"));
+            self.preferences_save_pending = false;
+        } else if let Some(sender) = &self.preferences_sender {
             self.preferences_save_pending = match sender.try_send(ChildMessage::SavePreferences(
                 self.config.preferences().clone(),
             )) {
