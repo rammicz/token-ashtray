@@ -575,23 +575,21 @@ impl CardDragPreview {
     }
 }
 
-fn move_card_to_target<'a>(
-    cards: &[&'a ProviderCard],
-    source: &str,
-    target: &str,
-) -> Vec<&'a ProviderCard> {
-    let mut sorted = cards.to_vec();
+fn swap_cards<'a>(cards: &[&'a ProviderCard], source: &str, target: &str) -> Vec<&'a ProviderCard> {
+    let mut swapped = cards.to_vec();
     if let (Some(from), Some(to)) = (
-        sorted.iter().position(|card| card.id == source),
-        sorted.iter().position(|card| card.id == target),
+        swapped.iter().position(|card| card.id == source),
+        swapped.iter().position(|card| card.id == target),
     ) {
-        let card = sorted.remove(from);
-        sorted.insert(to, card);
+        swapped.swap(from, to);
     }
-    sorted
+    swapped
 }
 
-fn moved_order(cards: &[ProviderCard], source: &str, target: &str) -> Option<Vec<String>> {
+fn swapped_order(cards: &[ProviderCard], source: &str, target: &str) -> Option<Vec<String>> {
+    if source == target {
+        return None;
+    }
     let mut order = cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
     let (Some(from), Some(to)) = (
         order.iter().position(|id| id == source),
@@ -599,8 +597,7 @@ fn moved_order(cards: &[ProviderCard], source: &str, target: &str) -> Option<Vec
     ) else {
         return None;
     };
-    let id = order.remove(from);
-    order.insert(to, id);
+    order.swap(from, to);
     Some(order)
 }
 
@@ -2449,9 +2446,9 @@ fn draw_board_with_updates(
         && let Some(target) = &state.target
     {
         if state.available {
-            available = move_card_to_target(&available, &state.source, target);
+            available = swap_cards(&available, &state.source, target);
         } else {
-            unavailable = move_card_to_target(&unavailable, &state.source, target);
+            unavailable = swap_cards(&unavailable, &state.source, target);
         }
     }
     draw_card_grid(
@@ -2485,8 +2482,7 @@ fn draw_board_with_updates(
     if released {
         if let Some(state) = &preview
             && let Some(target) = &state.target
-            && let Some(order) = moved_order(cards, &state.source, target)
-            && order != cards.iter().map(|card| card.id.clone()).collect::<Vec<_>>()
+            && let Some(order) = swapped_order(cards, &state.source, target)
         {
             action.order = Some(order);
             action.changed = true;

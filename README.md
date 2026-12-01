@@ -90,11 +90,11 @@ The board uses a responsive grid of quota gauges showing the selected meaning
 (**Remaining** by default) and reset times. Click a gauge to open the provider's
 usage page; when quota
 is unavailable, click its provider name. The star selects the tray's primary
-provider. Drag the dotted handle to move a full-card preview while nearby cards
-make room. Release over another quota card or unavailable row in the same
-section to save the shown order across restarts. Escape or release
-outside a valid row to cancel; moving between the quota and unavailable
-sections also cancels. Pinning, compact mode,
+provider. Drag the dotted handle to preview swapping two panels while the other
+panels stay in place. Release over another quota card or unavailable row in the
+same section to save the swapped order across restarts. Escape, releasing on the
+source panel or outside a valid target, or moving between the quota and
+unavailable sections cancels without saving. Pinning, compact mode,
 provider visibility and polling settings live in the toolbar's **•••** menu.
 Hidden providers are not scheduled.
 The lightweight tray process owns polling. The native board runs in a transient
