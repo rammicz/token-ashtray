@@ -110,9 +110,6 @@ pub(super) fn show(
         return action;
     }
     let checking = matches!(status, UpdateStatus::Checking);
-    if checking && !crate::platform::reduced_motion_requested() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    }
     let screen = ctx.screen_rect();
     let width = (screen.width() - 48.0).clamp(160.0, 440.0);
     let height = (screen.height() - 48.0).clamp(120.0, 360.0);

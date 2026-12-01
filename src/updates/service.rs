@@ -348,15 +348,6 @@ impl Updater {
         } else {
             ApplyMode::OnQuit
         };
-        self.finish(installer, running, mode)
-    }
-
-    pub fn finish(
-        self,
-        installer: &dyn Installer,
-        running: &Path,
-        mode: ApplyMode,
-    ) -> io::Result<Plan> {
         let enabled = self.control.borrow().enabled;
         let Self {
             control: sender,
@@ -377,7 +368,7 @@ impl Updater {
         let Some(store) = Store::open(&quit.state, &quit.staging)? else {
             return Ok(Plan::Skip(apply::Skip::Unavailable));
         };
-        apply::after_exit_with_mode(
+        apply::after_exit(
             &store,
             enabled,
             quit.target,
@@ -454,10 +445,7 @@ async fn run(
         };
         publish(status);
         if !state.enabled {
-            let Some(next) = wait_control(&mut control).await else {
-                return;
-            };
-            state = next;
+            // The idle branch above waits for the next request.
             continue;
         }
         tokio::select! {

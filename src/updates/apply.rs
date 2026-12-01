@@ -106,25 +106,7 @@ pub enum Plan {
 
 /// Decides what to do at Quit without changing anything. Cheap checks come
 /// before hashing the installed app and the staged artifact.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn plan(
-    store: &Store,
-    target: Target,
-    installed: Version,
-    running: &Path,
-    installer: &dyn Installer,
-) -> Plan {
-    plan_with_mode(
-        store,
-        target,
-        installed,
-        running,
-        installer,
-        ApplyMode::OnQuit,
-    )
-}
-
-pub(super) fn plan_with_mode(
     store: &Store,
     target: Target,
     installed: Version,
@@ -172,28 +154,9 @@ pub(super) fn plan_with_mode(
 }
 
 /// Plans and carries out the Quit-time step: clears staging when updates are
-/// off, or journals the attempt and then starts the installer.
-#[cfg_attr(not(test), allow(dead_code))]
+/// off and the user did not choose "Update & restart", or journals the
+/// attempt and then starts the installer.
 pub(super) fn after_exit(
-    store: &Store,
-    enabled: bool,
-    target: Target,
-    installed: Version,
-    running: &Path,
-    installer: &dyn Installer,
-) -> io::Result<Plan> {
-    after_exit_with_mode(
-        store,
-        enabled,
-        target,
-        installed,
-        running,
-        installer,
-        ApplyMode::OnQuit,
-    )
-}
-
-pub(super) fn after_exit_with_mode(
     store: &Store,
     enabled: bool,
     target: Target,
@@ -208,7 +171,7 @@ pub(super) fn after_exit_with_mode(
         store.clean_staging(None)?;
         return Ok(Plan::Skip(Skip::Disabled));
     }
-    let plan = plan_with_mode(store, target, installed, running, installer, mode);
+    let plan = plan(store, target, installed, running, installer, mode);
     if let Plan::Start {
         program,
         record,

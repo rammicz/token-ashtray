@@ -119,7 +119,7 @@ impl MenuHarness {
                     .id_salt("settings-menu-test-board")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        action = draw_board_with_update_options(
+                        action = draw_board_with_updates(
                             ui,
                             "Token Ashtray",
                             &self.cards,

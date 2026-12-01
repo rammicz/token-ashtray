@@ -99,6 +99,7 @@ impl Staged {
             v(installed),
             Path::new("/opt/token-ashtray/token-ashtray"),
             installer,
+            ApplyMode::OnQuit,
         )
         .unwrap()
     }
@@ -182,7 +183,7 @@ async fn loose_copies_installed_releases_and_changed_bytes_are_skipped() {
 async fn update_and_restart_with_updates_off_still_requires_the_verified_artifact() {
     let staged = Staged::new().await;
     let restart = |installer: &FakeInstaller| {
-        after_exit_with_mode(
+        after_exit(
             &staged.open(),
             false,
             Target::LinuxX86_64,
@@ -443,6 +444,7 @@ mod windows {
             v(INSTALLED),
             running,
             installer().as_ref(),
+            ApplyMode::OnQuit,
         )
     }
 
@@ -475,6 +477,7 @@ mod windows {
             v(INSTALLED),
             &install.join(RUNNING),
             installer().as_ref(),
+            ApplyMode::OnQuit,
         );
         assert!(
             started.is_err(),
@@ -547,6 +550,7 @@ mod windows {
             v(INSTALLED),
             &running,
             installer().as_ref(),
+            ApplyMode::OnQuit,
         )
         .unwrap();
         assert_eq!(disabled, Plan::Skip(Skip::Disabled));
@@ -566,7 +570,7 @@ mod windows {
         assert!(!can_self_update(&loose));
 
         let store = staged.open();
-        let Plan::Start { arguments, .. } = plan_with_mode(
+        let Plan::Start { arguments, .. } = plan(
             &store,
             Target::WindowsX86_64,
             v(INSTALLED),

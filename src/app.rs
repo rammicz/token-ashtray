@@ -1285,7 +1285,7 @@ impl eframe::App for AshtrayApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        draw_board_with_update_options(
+                        draw_board_with_updates(
                             ui,
                             "Token Ashtray",
                             &cards,
@@ -1327,16 +1327,11 @@ impl eframe::App for AshtrayApp {
             self.state.request_repaint(ctx);
         }
         about::show(ctx, open_about);
-        let current_updates_enabled = self
-            .board_preferences
-            .read()
-            .expect("board preferences lock")
-            .updates_enabled;
         let dialog_action = updates_dialog::show(
             ctx,
             open_updates,
             &update_status,
-            current_updates_enabled,
+            board_preferences.updates_enabled,
             self.can_self_update,
         );
         if let Some(enabled) = dialog_action.updates_enabled {
@@ -1868,31 +1863,7 @@ fn draw_board(
         cards,
         prefs,
         &UpdateStatus::Off,
-        pin_supported,
-        pinned,
-        compact,
-    )
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(clippy::too_many_arguments)]
-fn draw_board_with_updates(
-    ui: &mut egui::Ui,
-    window_title: &str,
-    cards: &[ProviderCard],
-    prefs: &crate::config::BoardPreferences,
-    update_status: &UpdateStatus,
-    pin_supported: bool,
-    pinned: &mut bool,
-    compact: &mut bool,
-) -> BoardAction {
-    draw_board_with_update_options(
-        ui,
-        window_title,
-        cards,
-        prefs,
-        update_status,
-        true,
+        false,
         None,
         pin_supported,
         pinned,
@@ -1901,7 +1872,7 @@ fn draw_board_with_updates(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_board_with_update_options(
+fn draw_board_with_updates(
     ui: &mut egui::Ui,
     window_title: &str,
     cards: &[ProviderCard],
@@ -2418,9 +2389,7 @@ fn draw_board_with_update_options(
         updates_dialog::draw_banner(ui, update_status, can_self_update, dismissed_update_banner);
     action.apply_update |= banner.apply_and_restart;
     action.open_updates_dialog |= banner.open_dialog;
-    if banner.dismiss.is_some() {
-        action.dismiss_update_banner = banner.dismiss;
-    }
+    action.dismiss_update_banner = banner.dismiss;
     let (mut available, mut unavailable): (Vec<_>, Vec<_>) = shown.into_iter().partition(|card| {
         matches!(
             card.effective_status(prefs.refresh_secs),
