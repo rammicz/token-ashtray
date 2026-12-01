@@ -1,6 +1,6 @@
 //! Persistent tray owner. The only scheduler and credential access live here.
 use crate::{
-    config::{BoardPreferences, ConfigStore},
+    config::{BoardPreferences, ConfigStore, Preferences},
     ipc::{ChildMessage, ChildProcess, ParentMessage},
     platform::{self, TrayAction, TrayProvider, TraySnapshot, instance::Listener},
 };
@@ -8,6 +8,7 @@ use std::{
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -54,18 +55,100 @@ fn snapshot(board: &SharedBoard, preferences: &BoardPreferences) -> TraySnapshot
     }
 }
 
+/// Writes child preference saves on its own thread, so a held `config.toml`
+/// cannot stall the tray loop while the atomic replace retries (#19). Each
+/// save carries the full preferences, so only the newest queued one is
+/// written. Dropping the writer waits for the queued save, so a save the host
+/// accepted is written or logged before the host returns.
+struct PreferenceWriter {
+    jobs: Option<mpsc::Sender<Preferences>>,
+    failures: mpsc::Receiver<std::io::Error>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PreferenceWriter {
+    fn start(mut store: ConfigStore) -> Self {
+        Self::start_with(move |next| {
+            *store.preferences_mut() = next;
+            store.save()
+        })
+    }
+
+    fn start_with(
+        mut save: impl FnMut(Preferences) -> std::io::Result<()> + Send + 'static,
+    ) -> Self {
+        let (jobs, queued) = mpsc::channel::<Preferences>();
+        let (failed, failures) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("token-ashtray-preferences".into())
+            .spawn(move || {
+                while let Ok(next) = queued.recv() {
+                    let newest = queued.try_iter().last().unwrap_or(next);
+                    if let Err(error) = save(newest) {
+                        let _ = failed.send(error);
+                    }
+                }
+            })
+            .expect("spawn the preference writer thread");
+        Self {
+            jobs: Some(jobs),
+            failures,
+            thread: Some(thread),
+        }
+    }
+
+    fn submit(&self, next: Preferences) {
+        if let Some(jobs) = &self.jobs
+            && jobs.send(next).is_err()
+        {
+            eprintln!("Token Ashtray: the preference writer stopped; preferences were not saved");
+        }
+    }
+
+    /// Failed writes not yet reported, for the host loop to pass to the board.
+    fn failures(&self) -> mpsc::TryIter<'_, std::io::Error> {
+        self.failures.try_iter()
+    }
+
+    /// Waits for the queued save and returns the failures not yet reported.
+    #[cfg(test)]
+    fn finish(mut self) -> Vec<std::io::Error> {
+        self.join();
+        self.failures().collect()
+    }
+
+    fn join(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("Token Ashtray: the preference writer panicked; preferences were not saved");
+        }
+    }
+}
+
+impl Drop for PreferenceWriter {
+    fn drop(&mut self) {
+        self.join();
+        for error in self.failures.try_iter() {
+            eprintln!("Token Ashtray: could not save preferences: {error}");
+        }
+    }
+}
+
 /// Child saves update the cached tray, without waking provider loops
 /// unless a scheduling preference changed. The update opt-in reaches the
 /// host's updater here; its trust floors stay in the updater's own store.
-/// A failed save is returned for the child to show.
+/// The file write is queued on `writer`; a failure comes back from
+/// `PreferenceWriter::failures` for the child to show.
 fn apply_preferences(
     message: ChildMessage,
     preferences: &mut BoardPreferences,
-    store: &mut ConfigStore,
+    writer: &PreferenceWriter,
     dirty: &AtomicBool,
     updater: Option<&Updater>,
     update_polling: impl FnOnce(&BoardPreferences),
-) -> std::io::Result<()> {
+) {
     let ChildMessage::SavePreferences(next) = message else {
         unreachable!("only preference messages are handled here");
     };
@@ -73,9 +156,8 @@ fn apply_preferences(
     if let Some(updater) = updater {
         updater.set_enabled(preferences.updates_enabled);
     }
-    *store.preferences_mut() = next;
     dirty.store(true, Ordering::Release);
-    store.save()
+    writer.submit(next);
 }
 
 // A successful UI exit is terminal only without the close-to-tray handshake.
@@ -115,7 +197,7 @@ pub fn run(
 // The native probe exercises this host with synthetic providers and private config.
 pub(crate) fn run_with_poller(
     start_minimized: bool,
-    mut store: ConfigStore,
+    store: ConfigStore,
     start_poller: impl FnOnce(
         SharedBoard,
         PollSettings,
@@ -133,6 +215,8 @@ pub(crate) fn run_with_poller(
         }
     };
     let mut preferences = store.preferences().board.clone();
+    // Joined on drop, so every return below flushes the last accepted save.
+    let writer = PreferenceWriter::start(store);
     let board = initial_board();
     let dirty = Arc::new(AtomicBool::new(true));
     let wake = dirty.clone();
@@ -162,19 +246,14 @@ pub(crate) fn run_with_poller(
                             eprintln!("Token Ashtray: refresh acknowledgment could not be sent");
                         }
                     }
-                    message @ ChildMessage::SavePreferences(_) => {
-                        if let Err(error) = apply_preferences(
-                            message,
-                            &mut preferences,
-                            &mut store,
-                            &dirty,
-                            updater,
-                            |next| poller.set_settings(settings(next)),
-                        ) {
-                            eprintln!("Token Ashtray: could not save preferences: {error}");
-                            ui.send(ParentMessage::PreferencesSaveFailed(error.to_string()));
-                        }
-                    }
+                    message @ ChildMessage::SavePreferences(_) => apply_preferences(
+                        message,
+                        &mut preferences,
+                        &writer,
+                        &dirty,
+                        updater,
+                        |next| poller.set_settings(settings(next)),
+                    ),
                     ChildMessage::CheckForUpdates => {
                         if let Some(updater) = updater {
                             updater.check_now();
@@ -203,6 +282,12 @@ pub(crate) fn run_with_poller(
                     );
                 }
                 child = None;
+            }
+        }
+        for error in writer.failures() {
+            eprintln!("Token Ashtray: could not save preferences: {error}");
+            if let Some(ui) = &child {
+                ui.send(ParentMessage::PreferencesSaveFailed(error.to_string()));
             }
         }
         let changed = dirty.swap(false, Ordering::AcqRel);
@@ -300,6 +385,8 @@ pub(crate) fn run_with_poller(
     if let Some(mut ui) = child {
         ui.stop();
     }
+    // main may start an installer or relaunch next; the last save lands first.
+    drop(writer);
     drop(poller); // Bounded OAuth refresh persistence completes before exit.
     Ok(None)
 }
@@ -337,7 +424,6 @@ mod quota_display_tests {
         use token_ashtray::updates::{Unavailable, UpdateStatus};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let mut store = ConfigStore::load_from(path.clone());
         let mut preferences = BoardPreferences::default();
         // An inert updater reports why it cannot run and stays silent.
         let config = UpdaterConfig::inert();
@@ -357,15 +443,16 @@ mod quota_display_tests {
                 ..Default::default()
             });
             let wire = serde_json::to_vec(&message).unwrap();
+            let writer = PreferenceWriter::start(ConfigStore::load_from(path.clone()));
             apply_preferences(
                 serde_json::from_slice(&wire).unwrap(),
                 &mut preferences,
-                &mut store,
+                &writer,
                 &AtomicBool::new(false),
                 Some(&updater),
                 |_| panic!("the update opt-in must not reschedule providers"),
-            )
-            .unwrap();
+            );
+            assert!(writer.finish().is_empty());
             until("the updater follows the opt-in", || {
                 updater.status() == expected
             });
@@ -380,11 +467,12 @@ mod quota_display_tests {
 
     #[test]
     fn failed_child_save_is_returned_for_the_child_to_show() {
+        use crate::test_wait::until;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         // An unreadable file blocks saves, like any other write failure.
         std::fs::write(&path, "[board\n").unwrap();
-        let mut store = ConfigStore::load_from(path.clone());
+        let writer = PreferenceWriter::start(ConfigStore::load_from(path.clone()));
         let mut preferences = BoardPreferences::default();
         let dirty = AtomicBool::new(false);
         let message = ChildMessage::SavePreferences(Preferences {
@@ -394,9 +482,20 @@ mod quota_display_tests {
             },
             ..Default::default()
         });
-        let error = apply_preferences(message, &mut preferences, &mut store, &dirty, None, |_| {})
-            .unwrap_err();
-        assert!(error.to_string().contains("Settings could not be loaded"));
+        apply_preferences(message, &mut preferences, &writer, &dirty, None, |_| {});
+        // The host loop drains these into PreferencesSaveFailed for the child.
+        let mut errors = Vec::new();
+        until("the failed save is reported", || {
+            errors.extend(writer.failures());
+            !errors.is_empty()
+        });
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0]
+                .to_string()
+                .contains("Settings could not be loaded")
+        );
+        assert!(writer.finish().is_empty());
         // The running host still follows the choice; the file is untouched.
         assert_eq!(preferences.quota_display_mode, QuotaDisplayMode::Used);
         assert!(dirty.load(Ordering::Acquire));
@@ -407,7 +506,7 @@ mod quota_display_tests {
     fn child_save_persist_mode_and_dirty_cached_tray_without_poll_events() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let mut store = ConfigStore::load_from(path.clone());
+        let writer = PreferenceWriter::start(ConfigStore::load_from(path.clone()));
         let mut preferences = BoardPreferences::default();
         let board = cached_board();
         let before = snapshot(&board, &preferences);
@@ -427,12 +526,11 @@ mod quota_display_tests {
         apply_preferences(
             serde_json::from_slice(&wire).unwrap(),
             &mut preferences,
-            &mut store,
+            &writer,
             &dirty,
             None,
             |_| poll_events += 1,
-        )
-        .unwrap();
+        );
         assert!(
             dirty.load(Ordering::Acquire),
             "mode-only save must invalidate tray"
@@ -441,8 +539,9 @@ mod quota_display_tests {
             poll_events, 0,
             "presentation change must not reschedule polling"
         );
+        assert!(writer.finish().is_empty());
         assert_eq!(
-            ConfigStore::load_from(path)
+            ConfigStore::load_from(path.clone())
                 .preferences()
                 .board
                 .quota_display_mode,
@@ -469,12 +568,11 @@ mod quota_display_tests {
                 ..Default::default()
             }),
             &mut preferences,
-            &mut store,
+            &PreferenceWriter::start(ConfigStore::load_from(path)),
             &dirty,
             None,
             |_| poll_events += 1,
-        )
-        .unwrap();
+        );
         assert_eq!(
             poll_events, 1,
             "positive control: scheduling edits must notify poller"
@@ -487,7 +585,6 @@ mod quota_display_tests {
         {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("config.toml");
-            let mut store = ConfigStore::load_from(path.clone());
             let mut preferences = BoardPreferences::default();
             let board = cached_board();
             let before = serde_json::to_value(&*board.read().unwrap()).unwrap();
@@ -506,15 +603,16 @@ mod quota_display_tests {
                     ..Default::default()
                 });
                 let wire = serde_json::to_vec(&message).unwrap();
+                let writer = PreferenceWriter::start(ConfigStore::load_from(path.clone()));
                 apply_preferences(
                     serde_json::from_slice(&wire).unwrap(),
                     &mut preferences,
-                    &mut store,
+                    &writer,
                     &dirty,
                     None,
                     |_| panic!("appearance must never notify provider scheduler"),
-                )
-                .unwrap();
+                );
+                assert!(writer.finish().is_empty());
                 let reloaded = ConfigStore::load_from(path.clone());
                 assert_eq!(reloaded.preferences().board.theme_preference, theme);
                 // Reopened/replaced UI binaries deserialize the same saved file.
@@ -543,8 +641,9 @@ mod quota_display_tests {
             "future = 9\n[board]\nrefresh_secs=720\nfuture_board='keep'\n",
         )
         .unwrap();
-        let mut store = ConfigStore::load_from(path.clone());
+        let store = ConfigStore::load_from(path.clone());
         let mut preferences = store.preferences().board.clone();
+        let writer = PreferenceWriter::start(store);
         let next = BoardPreferences {
             author_youtube_visited: true,
             ..preferences.clone()
@@ -557,12 +656,12 @@ mod quota_display_tests {
         apply_preferences(
             serde_json::from_slice(&wire).unwrap(),
             &mut preferences,
-            &mut store,
+            &writer,
             &AtomicBool::new(false),
             None,
             |_| panic!("author visit must not reschedule providers"),
-        )
-        .unwrap();
+        );
+        assert!(writer.finish().is_empty());
         let reopened = ConfigStore::load_from(path.clone());
         assert!(reopened.preferences().board.author_youtube_visited);
         assert_eq!(reopened.preferences().board.refresh_secs, 720);
@@ -646,5 +745,164 @@ mod quota_display_tests {
         assert_eq!(description, "Fixture 75% Remaining · resets soon");
         assert!(!description.contains("0s"));
         assert!(!description.contains("resets in Resets soon"));
+    }
+}
+
+/// A held `config.toml` must not stall the tray loop (#19).
+#[cfg(test)]
+mod preference_writer_tests {
+    use super::*;
+    use crate::test_wait::until;
+    use std::sync::Mutex;
+
+    fn save_refresh(refresh_secs: u64) -> ChildMessage {
+        ChildMessage::SavePreferences(Preferences {
+            board: BoardPreferences {
+                refresh_secs,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn blocked_write_leaves_the_host_free_and_writes_only_the_latest_save() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (entered, writing) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let record = written.clone();
+        // Stands in for a config.toml that another process holds.
+        let writer = PreferenceWriter::start_with(move |next: Preferences| {
+            let refresh_secs = next.board.refresh_secs;
+            record.lock().unwrap().push(refresh_secs);
+            entered.send(()).unwrap();
+            let _ = released.recv();
+            match refresh_secs {
+                900 => Err(std::io::Error::other("config.toml is held")),
+                _ => Ok(()),
+            }
+        });
+        let mut preferences = BoardPreferences::default();
+        let dirty = AtomicBool::new(false);
+        apply_preferences(
+            save_refresh(300),
+            &mut preferences,
+            &writer,
+            &dirty,
+            None,
+            |_| {},
+        );
+        writing.recv_timeout(Duration::from_secs(10)).unwrap();
+        for refresh_secs in [600, 900] {
+            let started = Instant::now();
+            apply_preferences(
+                save_refresh(refresh_secs),
+                &mut preferences,
+                &writer,
+                &dirty,
+                None,
+                |_| {},
+            );
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(100),
+                "the save handler waited {elapsed:?} for a blocked write"
+            );
+            // The host follows the choice before the file has it.
+            assert_eq!(preferences.refresh_secs, refresh_secs);
+        }
+        assert!(dirty.load(Ordering::Acquire));
+        assert_eq!(*written.lock().unwrap(), [300]);
+        assert_eq!(writer.failures().count(), 0);
+        drop(release);
+        let mut errors = Vec::new();
+        until("the newest save's failure is reported", || {
+            errors.extend(writer.failures());
+            !errors.is_empty()
+        });
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].to_string(), "config.toml is held");
+        assert!(writer.finish().is_empty());
+        // 600 was superseded while 300 was still being written.
+        assert_eq!(*written.lock().unwrap(), [300, 900]);
+    }
+
+    #[test]
+    fn dropping_the_writer_waits_for_the_accepted_save() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let record = written.clone();
+        let writer = PreferenceWriter::start_with(move |next: Preferences| {
+            std::thread::sleep(Duration::from_millis(200));
+            record.lock().unwrap().push(next.board.refresh_secs);
+            Ok(())
+        });
+        let mut preferences = BoardPreferences::default();
+        let dirty = AtomicBool::new(false);
+        apply_preferences(
+            save_refresh(900),
+            &mut preferences,
+            &writer,
+            &dirty,
+            None,
+            |_| {},
+        );
+        // Every host return drops the writer before main runs an installer.
+        drop(writer);
+        assert_eq!(*written.lock().unwrap(), [900]);
+    }
+}
+
+/// Another process can hold `config.toml` without delete sharing (#19).
+#[cfg(all(test, windows))]
+mod held_config_tests {
+    use super::*;
+    use crate::config::Preferences;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// FILE_SHARE_READ alone refuses delete access, so the rename retries.
+    fn exclusive_reader(path: &std::path::Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn held_config_save_returns_without_waiting_for_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[board]\nrefresh_secs = 720\n").unwrap();
+        let holder = exclusive_reader(&path);
+        let store = ConfigStore::load_from(path.clone());
+        let mut preferences = store.preferences().board.clone();
+        let writer = PreferenceWriter::start(store);
+        let next = BoardPreferences {
+            refresh_secs: 900,
+            ..preferences.clone()
+        };
+        let started = Instant::now();
+        apply_preferences(
+            ChildMessage::SavePreferences(Preferences {
+                board: next,
+                ..Default::default()
+            }),
+            &mut preferences,
+            &writer,
+            &AtomicBool::new(false),
+            None,
+            |_| {},
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "the host loop waited {elapsed:?} for a held config"
+        );
+        assert_eq!(preferences.refresh_secs, 900);
+        // The writer's retry lands once the holder lets go.
+        drop(holder);
+        assert!(writer.finish().is_empty());
+        let saved = ConfigStore::load_from(path);
+        assert_eq!(saved.preferences().board.refresh_secs, 900);
     }
 }
