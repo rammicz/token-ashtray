@@ -217,6 +217,7 @@ pub fn project_dirs() -> Option<ProjectDirs> {
 
 /// Keeps the parsed document as well as its typed representation, so a newer
 /// release's unknown keys survive a save by an older binary.
+#[derive(Clone)]
 pub struct ConfigStore {
     path: PathBuf,
     document: DocumentMut,

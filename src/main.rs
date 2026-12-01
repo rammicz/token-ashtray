@@ -4,6 +4,7 @@ mod app;
 use token_ashtray::config;
 mod host;
 mod ipc;
+mod preference_writer;
 // Compile the vendored scheduler regression in the ordinary application tests.
 #[cfg(test)]
 #[path = "../vendor/eframe/src/native/hidden_repaint.rs"]

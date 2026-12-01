@@ -7,6 +7,7 @@ mod app;
 mod host;
 mod ipc;
 pub mod poll;
+mod preference_writer;
 mod provider_logos;
 use async_trait::async_trait;
 use eframe::egui;

@@ -33,6 +33,7 @@ use crate::{
         self, SharedTraySnapshot, TrayAction, TrayProvider, TraySnapshot,
         instance::{Listener, Request},
     },
+    preference_writer::PreferenceWriter,
 };
 use token_ashtray::{
     model::{ProviderCard, Status, duration_label, reset_countdown_label, reset_detail_label},
@@ -613,6 +614,8 @@ pub struct AshtrayApp {
     activations: Option<Receiver<Request>>,
     connection: Option<UiConnection>,
     preferences_sender: Option<SyncSender<ChildMessage>>,
+    // Only a standalone board has one; a UI child sends saves to the host.
+    preference_writer: Option<PreferenceWriter>,
     tray_snapshot: SharedTraySnapshot,
     config: ConfigStore,
     board_preferences: Arc<RwLock<BoardPreferences>>,
@@ -789,6 +792,10 @@ impl AshtrayApp {
             None
         };
         let main_visible = !start_minimized || !use_tray || tray.is_none();
+        let wake_context = creation.egui_ctx.clone();
+        let preference_writer = PreferenceWriter::start_waking(config.clone(), move || {
+            wake_context.request_repaint_of(ViewportId::ROOT)
+        });
         Ok(Self {
             state,
             poller: Some(Arc::new(poller)),
@@ -797,6 +804,7 @@ impl AshtrayApp {
             activations: None,
             connection: None,
             preferences_sender: None,
+            preference_writer: Some(preference_writer),
             tray_snapshot,
             board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
             appearance,
@@ -903,6 +911,7 @@ impl AshtrayApp {
             tray: None,
             activations: None,
             preferences_sender: Some(connection.sender()),
+            preference_writer: None,
             connection: Some(connection),
             tray_snapshot: Arc::new(RwLock::new(TraySnapshot::default())),
             board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
@@ -957,8 +966,30 @@ impl AshtrayApp {
                     false
                 }
             };
-        } else if let Err(error) = self.config.save() {
+        } else if let Some(writer) = &self.preference_writer {
+            // The writer owns the file; in-memory preferences already changed.
+            writer.submit(self.config.preferences().clone());
+        }
+    }
+    /// Shows the standalone writer's latest failure; it wakes the board.
+    fn show_save_failures(&mut self) {
+        if let Some(error) = self
+            .preference_writer
+            .as_ref()
+            .and_then(|writer| writer.failures().last())
+        {
             self.message = Some(save_failure_message(&error));
+        }
+    }
+    /// Waits for queued standalone saves, so a test can read the file, and
+    /// shows a failure as a later frame would.
+    #[cfg(test)]
+    fn finish_saves(&mut self) {
+        if let Some(writer) = self.preference_writer.take() {
+            if let Some(error) = writer.finish().last() {
+                self.message = Some(save_failure_message(error));
+            }
+            self.preference_writer = Some(PreferenceWriter::start(self.config.clone()));
         }
     }
     fn apply(&mut self, action: BoardAction) {
@@ -1193,6 +1224,7 @@ impl eframe::App for AshtrayApp {
             self.persist();
             ctx.request_repaint_after(Duration::from_millis(50));
         }
+        self.show_save_failures();
         self.author_video.open_ready(ctx);
         self.handle_action(ctx);
         if self.remote
@@ -1763,6 +1795,9 @@ impl Drop for AshtrayApp {
         // End the worker explicitly before those callback owners are released.
         self.appearance.stop();
         self.persist();
+        // Waits for the final save before run_native returns and main
+        // applies an update; a failure is logged.
+        drop(self.preference_writer.take());
         if self.remote && !self.closed_message_sent {
             if let Some(connection) = &self.connection {
                 connection.send(ChildMessage::Closed { quit: false });
@@ -5360,6 +5395,7 @@ mod quota_display_tests {
                 activations: None,
                 connection: None,
                 preferences_sender: remote.then_some(sender),
+                preference_writer: (!remote).then(|| PreferenceWriter::start(config.clone())),
                 tray_snapshot: Arc::new(RwLock::new(TraySnapshot::default())),
                 board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
                 appearance: theme::Appearance::default(),
@@ -5405,6 +5441,7 @@ mod quota_display_tests {
                     "a mode edit must not also emit Refresh"
                 );
             } else {
+                app.finish_saves();
                 assert_eq!(
                     ConfigStore::load_from(path.clone())
                         .preferences()
@@ -5431,6 +5468,7 @@ mod quota_display_tests {
                 crate::test_wait::until("the standalone updater follows the opt-in", || {
                     app.update_status() == expected
                 });
+                app.finish_saves();
                 assert!(
                     ConfigStore::load_from(path)
                         .preferences()
@@ -5499,6 +5537,214 @@ mod quota_display_tests {
             assert_eq!(snapshot.primary_remaining, None);
             assert!(!snapshot.description().contains('%'));
         }
+    }
+}
+
+/// A standalone board built like `new_with_poller`, without a window.
+#[cfg(test)]
+fn standalone_app(config: ConfigStore) -> AshtrayApp {
+    let writer = PreferenceWriter::start(config.clone());
+    standalone_app_with(config, writer)
+}
+
+#[cfg(test)]
+fn standalone_app_with(config: ConfigStore, writer: PreferenceWriter) -> AshtrayApp {
+    AshtrayApp {
+        state: Arc::new(AppState::local()),
+        poller: None,
+        updater: None,
+        tray: None,
+        activations: None,
+        connection: None,
+        preferences_sender: None,
+        preference_writer: Some(writer),
+        tray_snapshot: Arc::new(RwLock::new(TraySnapshot::default())),
+        board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
+        appearance: theme::Appearance::default(),
+        author_video: author_youtube::LatestVideo::default(),
+        preferences_save_pending: false,
+        config,
+        root: WindowPreferences::default(),
+        root_restore: PositionRestore::default(),
+        main_visible: true,
+        about: false,
+        updates_dialog: false,
+        dismissed_update_banner: None,
+        can_self_update: false,
+        message: None,
+        startup_visibility_applied: false,
+        geometry_last_change: None,
+        monitor_rects: vec![],
+        remote: false,
+        received_first_action: true,
+        closed_message_sent: false,
+        refresh_feedback: refresh_feedback::Feedback::default(),
+    }
+}
+
+/// A held `config.toml` must not freeze the standalone board (#22).
+#[cfg(test)]
+mod standalone_save_tests {
+    use super::*;
+    use crate::{config::Preferences, test_wait::until};
+    use std::sync::{Mutex, mpsc};
+
+    fn set_refresh(app: &mut AshtrayApp, refresh_secs: u64) {
+        app.apply(BoardAction {
+            refresh_secs: Some(refresh_secs),
+            changed: true,
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn blocked_write_leaves_the_board_free_and_writes_only_the_latest_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = Arc::new(Mutex::new(Vec::<Preferences>::new()));
+        let (entered, writing) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let record = written.clone();
+        // Stands in for a config.toml that another process holds.
+        let writer = PreferenceWriter::start_with(move |next: Preferences| {
+            let refresh_secs = next.board.refresh_secs;
+            record.lock().unwrap().push(next);
+            entered.send(()).unwrap();
+            let _ = released.recv();
+            match refresh_secs {
+                900 => Err(std::io::Error::other("config.toml is held")),
+                _ => Ok(()),
+            }
+        });
+        let config = ConfigStore::load_from(dir.path().join("config.toml"));
+        let mut app = standalone_app_with(config, writer);
+        app.root.width = 812.0;
+        set_refresh(&mut app, 300);
+        writing.recv_timeout(Duration::from_secs(10)).unwrap();
+        for refresh_secs in [600, 900] {
+            let started = Instant::now();
+            set_refresh(&mut app, refresh_secs);
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(100),
+                "persist waited {elapsed:?} for a blocked write"
+            );
+            // The board follows the choice before the file has it.
+            assert_eq!(
+                app.board_preferences.read().unwrap().refresh_secs,
+                refresh_secs
+            );
+            assert_eq!(app.config.preferences().board.refresh_secs, refresh_secs);
+        }
+        app.show_save_failures();
+        assert_eq!(app.message, None);
+        drop(release);
+        until("the newest save's failure reaches the board", || {
+            app.show_save_failures();
+            app.message.is_some()
+        });
+        assert_eq!(
+            app.message.as_deref(),
+            Some("Could not save board preferences: config.toml is held")
+        );
+        app.finish_saves();
+        let written = written.lock().unwrap();
+        // 600 was superseded while 300 was still being written.
+        let refreshes = written
+            .iter()
+            .map(|saved| saved.board.refresh_secs)
+            .collect::<Vec<_>>();
+        assert_eq!(refreshes, [300, 900]);
+        // Each save is the board's full snapshot, window geometry included.
+        assert!(written.iter().all(|saved| saved.window.width == 812.0));
+    }
+
+    #[test]
+    fn refused_save_wakes_the_board_and_shows_the_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[board\n").unwrap();
+        let config = ConfigStore::load_from(path.clone());
+        let (woke, wakes) = mpsc::channel();
+        let writer = PreferenceWriter::start_waking(config.clone(), move || {
+            let _ = woke.send(());
+        });
+        let mut app = standalone_app_with(config, writer);
+        set_refresh(&mut app, 900);
+        // The wake is the only repaint a hidden or idle board gets.
+        wakes.recv_timeout(Duration::from_secs(10)).unwrap();
+        app.show_save_failures();
+        assert!(
+            app.message.as_deref().is_some_and(|message| message
+                .starts_with("Could not save board preferences: Settings could not be loaded")),
+            "got {:?}",
+            app.message
+        );
+        // The refused file is left as it was.
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "[board\n");
+    }
+
+    #[test]
+    fn closing_the_board_writes_its_final_save_before_returning() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let record = written.clone();
+        let writer = PreferenceWriter::start_with(move |next: Preferences| {
+            std::thread::sleep(Duration::from_millis(200));
+            record
+                .lock()
+                .unwrap()
+                .push((next.board.refresh_secs, next.window.width));
+            Ok(())
+        });
+        let config = ConfigStore::load_from(dir.path().join("config.toml"));
+        let mut app = standalone_app_with(config, writer);
+        set_refresh(&mut app, 900);
+        // A resize still inside the geometry debounce when the window closes.
+        app.root.width = 812.0;
+        drop(app);
+        assert_eq!(written.lock().unwrap().last(), Some(&(900, 812.0)));
+    }
+}
+
+/// Another process can hold `config.toml` without delete sharing (#22).
+#[cfg(all(test, windows))]
+mod held_config_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// FILE_SHARE_READ alone refuses delete access, so the rename retries.
+    fn exclusive_reader(path: &std::path::Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    fn held_config_standalone_save_returns_without_waiting_for_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[board]\nrefresh_secs = 720\n").unwrap();
+        let holder = exclusive_reader(&path);
+        let mut app = standalone_app(ConfigStore::load_from(path.clone()));
+        let started = Instant::now();
+        app.apply(BoardAction {
+            refresh_secs: Some(900),
+            changed: true,
+            ..Default::default()
+        });
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "the board waited {elapsed:?} for a held config"
+        );
+        assert_eq!(app.config.preferences().board.refresh_secs, 900);
+        // The writer's retry lands once the holder lets go.
+        drop(holder);
+        drop(app);
+        let saved = ConfigStore::load_from(path);
+        assert_eq!(saved.preferences().board.refresh_secs, 900);
     }
 }
 

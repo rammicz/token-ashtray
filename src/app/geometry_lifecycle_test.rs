@@ -14,6 +14,7 @@ fn app(path: std::path::PathBuf) -> AshtrayApp {
         activations: None,
         connection: None,
         preferences_sender: None,
+        preference_writer: Some(PreferenceWriter::start(config.clone())),
         tray_snapshot: Arc::new(RwLock::new(TraySnapshot::default())),
         board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
         config,
@@ -132,6 +133,7 @@ fn native_state_reports_preserve_normal_bounds_across_capture_hide_and_show() {
             );
         }
         app.persist();
+        app.finish_saves();
         assert_eq!(
             serde_json::to_value(&ConfigStore::load_from(path).preferences().window).unwrap(),
             serde_json::to_value(&original).unwrap()
@@ -180,6 +182,7 @@ fn hidden_root_reports_cannot_corrupt_saved_geometry_but_shown_moves_still_persi
         egui::vec2(800.0, 760.0),
     );
     app.persist();
+    app.finish_saves();
     let reloaded = ConfigStore::load_from(path.clone());
     assert_eq!(
         serde_json::to_value(&reloaded.preferences().window).unwrap(),
@@ -219,6 +222,7 @@ fn hidden_root_reports_cannot_corrupt_saved_geometry_but_shown_moves_still_persi
         egui::vec2(640.0, 480.0),
     );
     app.persist();
+    app.finish_saves();
     let saved = ConfigStore::load_from(path.clone());
     let expected = WindowPreferences {
         x: Some(300.0),
@@ -270,6 +274,7 @@ fn hiding_during_mapped_move_debounce_saves_last_mapped_position_and_finishes_wo
     // later hidden callback has a chance to finish the candidate.
     app.persist();
     capture(&mut app, &ctx, Pos2::ZERO, egui::vec2(1.0, 1.0));
+    app.finish_saves();
     let saved = ConfigStore::load_from(path);
     let root = &saved.preferences().window;
     assert_eq!(
@@ -499,6 +504,11 @@ fn standalone_save_failure_is_shown_in_the_board_message() {
     std::fs::write(&path, "[board\n").unwrap();
     let mut app = app(path);
     app.persist();
+    // The writer refuses on its own thread; a later frame shows it.
+    crate::test_wait::until("the refused save reaches the board", || {
+        app.show_save_failures();
+        app.message.is_some()
+    });
     assert!(
         app.message
             .as_deref()

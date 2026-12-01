@@ -67,6 +67,7 @@ pub(super) fn app(path: std::path::PathBuf, sender: SyncSender<ChildMessage>) ->
         activations: None,
         connection: None,
         preferences_sender: Some(sender),
+        preference_writer: None,
         tray_snapshot: Arc::new(RwLock::new(TraySnapshot::default())),
         board_preferences: Arc::new(RwLock::new(config.preferences().board.clone())),
         config,

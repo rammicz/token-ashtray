@@ -1,14 +1,14 @@
 //! Persistent tray owner. The only scheduler and credential access live here.
 use crate::{
-    config::{BoardPreferences, ConfigStore, Preferences},
+    config::{BoardPreferences, ConfigStore},
     ipc::{ChildMessage, ChildProcess, ParentMessage},
     platform::{self, TrayAction, TrayProvider, TraySnapshot, instance::Listener},
+    preference_writer::PreferenceWriter,
 };
 use std::{
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -52,88 +52,6 @@ fn snapshot(board: &SharedBoard, preferences: &BoardPreferences) -> TraySnapshot
         quota_display_mode: preferences.quota_display_mode,
         primary_remaining: primary.and_then(used).map(|used| 100.0 - used),
         any_readable: board.values().any(|card| used(card).is_some()),
-    }
-}
-
-/// Writes child preference saves on its own thread, so a held `config.toml`
-/// cannot stall the tray loop while the atomic replace retries (#19). Each
-/// save carries the full preferences, so only the newest queued one is
-/// written. Dropping the writer waits for the queued save, so a save the host
-/// accepted is written or logged before the host returns.
-struct PreferenceWriter {
-    /// The job sender and the thread draining it; taken together on join.
-    worker: Option<(mpsc::Sender<Preferences>, std::thread::JoinHandle<()>)>,
-    failures: mpsc::Receiver<std::io::Error>,
-}
-
-impl PreferenceWriter {
-    fn start(mut store: ConfigStore) -> Self {
-        Self::start_with(move |next| {
-            *store.preferences_mut() = next;
-            store.save()
-        })
-    }
-
-    fn start_with(
-        mut save: impl FnMut(Preferences) -> std::io::Result<()> + Send + 'static,
-    ) -> Self {
-        let (jobs, queued) = mpsc::channel::<Preferences>();
-        let (failed, failures) = mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .name("token-ashtray-preferences".into())
-            .spawn(move || {
-                while let Ok(next) = queued.recv() {
-                    let newest = queued.try_iter().last().unwrap_or(next);
-                    if let Err(error) = save(newest) {
-                        let _ = failed.send(error);
-                    }
-                }
-            })
-            .expect("spawn the preference writer thread");
-        Self {
-            worker: Some((jobs, thread)),
-            failures,
-        }
-    }
-
-    fn submit(&self, next: Preferences) {
-        if let Some((jobs, _)) = &self.worker
-            && jobs.send(next).is_err()
-        {
-            eprintln!("Token Ashtray: the preference writer stopped; preferences were not saved");
-        }
-    }
-
-    /// Failed writes not yet reported, for the host loop to pass to the board.
-    fn failures(&self) -> mpsc::TryIter<'_, std::io::Error> {
-        self.failures.try_iter()
-    }
-
-    /// Waits for the queued save and returns the failures not yet reported.
-    #[cfg(test)]
-    fn finish(mut self) -> Vec<std::io::Error> {
-        self.join();
-        self.failures().collect()
-    }
-
-    fn join(&mut self) {
-        if let Some((jobs, thread)) = self.worker.take() {
-            drop(jobs);
-            if thread.join().is_err() {
-                eprintln!(
-                    "Token Ashtray: the preference writer panicked; preferences were not saved"
-                );
-            }
-        }
-    }
-}
-
-impl Drop for PreferenceWriter {
-    fn drop(&mut self) {
-        self.join();
-        for error in self.failures.try_iter() {
-            eprintln!("Token Ashtray: could not save preferences: {error}");
-        }
     }
 }
 
@@ -417,7 +335,7 @@ pub(crate) fn run_with_poller(
 #[cfg(test)]
 mod quota_display_tests {
     use super::*;
-    use crate::config::QuotaDisplayMode;
+    use crate::config::{Preferences, QuotaDisplayMode};
     use token_ashtray::model::Meter;
     use token_ashtray::{platform::instance::Primary, updates::UpdaterConfig};
 
@@ -775,8 +693,8 @@ mod quota_display_tests {
 #[cfg(test)]
 mod preference_writer_tests {
     use super::*;
-    use crate::test_wait::until;
-    use std::sync::Mutex;
+    use crate::{config::Preferences, test_wait::until};
+    use std::sync::{Mutex, mpsc};
 
     /// Handles a child save that sets only the refresh interval.
     fn save_refresh(
@@ -864,6 +782,7 @@ mod preference_writer_tests {
 #[cfg(all(test, windows))]
 mod held_config_tests {
     use super::*;
+    use crate::config::Preferences;
     use std::os::windows::fs::OpenOptionsExt;
 
     /// FILE_SHARE_READ alone refuses delete access, so the rename retries.
@@ -918,7 +837,11 @@ mod held_config_tests {
 #[cfg(test)]
 mod board_quit_tests {
     use super::*;
-    use crate::{config::WindowPreferences, ipc::UiConnection, test_wait::until};
+    use crate::{
+        config::{Preferences, WindowPreferences},
+        ipc::UiConnection,
+        test_wait::until,
+    };
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
