@@ -161,6 +161,28 @@ fn apply_preferences(
     writer.submit(next);
 }
 
+/// Closes the board on Quit. Its final save is applied like any other, so the
+/// writer, joined after this, writes it (#21).
+fn close_board(
+    ui: &mut ChildProcess,
+    preferences: &mut BoardPreferences,
+    writer: &PreferenceWriter,
+    dirty: &AtomicBool,
+    updater: Option<&Updater>,
+    update_polling: impl FnOnce(&BoardPreferences),
+) {
+    if let Some(next) = ui.stop() {
+        apply_preferences(
+            ChildMessage::SavePreferences(next),
+            preferences,
+            writer,
+            dirty,
+            updater,
+            update_polling,
+        );
+    }
+}
+
 // A successful UI exit is terminal only without the close-to-tray handshake.
 fn child_exit_quits_host(closing_to_tray: bool, success: bool) -> bool {
     !closing_to_tray && success
@@ -384,7 +406,14 @@ pub(crate) fn run_with_poller(
         std::thread::sleep(Duration::from_millis(30));
     }
     if let Some(mut ui) = child {
-        ui.stop();
+        close_board(
+            &mut ui,
+            &mut preferences,
+            &writer,
+            &dirty,
+            updater,
+            |next| poller.set_settings(settings(next)),
+        );
     }
     // main may start an installer or relaunch next; the last save lands first.
     drop(writer);
@@ -889,5 +918,201 @@ mod held_config_tests {
         assert!(writer.finish().is_empty());
         let saved = ConfigStore::load_from(path);
         assert_eq!(saved.preferences().board.refresh_secs, 900);
+    }
+}
+
+/// Tray Quit closes the board through `ChildProcess::stop` (#21).
+#[cfg(test)]
+mod board_quit_tests {
+    use super::*;
+    use crate::{config::WindowPreferences, ipc::write_message, test_wait::until};
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+
+    const BOARD_MODE: &str = "TOKEN_ASHTRAY_TEST_BOARD";
+    const READY: &str = "stand-in board ready";
+    /// The stand-in board's exit codes: whether its close was acknowledged.
+    const ACKNOWLEDGED: i32 = 0;
+    const UNACKNOWLEDGED: i32 = 3;
+
+    /// A move and resize still inside the board's geometry debounce at Quit.
+    fn final_save() -> Preferences {
+        Preferences {
+            board: BoardPreferences {
+                refresh_secs: 900,
+                ..Default::default()
+            },
+            window: WindowPreferences {
+                x: Some(40.0),
+                y: Some(60.0),
+                width: 812.0,
+                height: 640.0,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Plays the board, only in a copy of this test binary that `start_board`
+    /// started: "quit" answers Shutdown as the board does, "hung" never
+    /// answers and "gone" exits at once.
+    #[test]
+    fn stand_in_board() {
+        let Ok(mode) = std::env::var(BOARD_MODE) else {
+            return;
+        };
+        println!("\n{READY}");
+        match mode.as_str() {
+            "gone" => std::process::exit(ACKNOWLEDGED),
+            "hung" => loop {
+                std::thread::sleep(Duration::from_secs(60));
+            },
+            _ => {}
+        }
+        // A reader thread, as in UiConnection, so the close wait can time out.
+        let (parent, messages) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(message) = serde_json::from_str::<ParentMessage>(&line.unwrap()) else {
+                    break;
+                };
+                if parent.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        loop {
+            match messages.recv() {
+                Ok(ParentMessage::Shutdown) => break,
+                Ok(_) => {}
+                Err(_) => std::process::exit(UNACKNOWLEDGED),
+            }
+        }
+        // The board maps Shutdown to Quit, and send_closed(true) persists first.
+        let mut output = std::io::stdout().lock();
+        write_message(&mut output, &ChildMessage::SavePreferences(final_save())).unwrap();
+        write_message(&mut output, &ChildMessage::Closed { quit: true }).unwrap();
+        drop(output);
+        // UiConnection::send waits one second for the acknowledgement.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let acknowledged = loop {
+            match messages.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(ParentMessage::CloseAcknowledged) => break true,
+                Ok(_) => {}
+                Err(_) => break false,
+            }
+        };
+        std::process::exit(if acknowledged {
+            ACKNOWLEDGED
+        } else {
+            UNACKNOWLEDGED
+        });
+    }
+
+    fn start_board(mode: &str) -> ChildProcess {
+        let mut process = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "host::board_quit_tests::stand_in_board",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(BOARD_MODE, mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take().unwrap();
+        let mut output = BufReader::new(process.stdout.take().unwrap());
+        // The test harness prints its own lines first.
+        let mut line = String::new();
+        while !line.contains(READY) {
+            line.clear();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "the stand-in board exited early"
+            );
+        }
+        ChildProcess::attach(process, input, output)
+    }
+
+    #[test]
+    fn tray_quit_writes_the_board_final_save_and_acknowledges_its_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[window]\nwidth = 600.0\nheight = 500.0\n").unwrap();
+        let store = ConfigStore::load_from(path.clone());
+        let mut preferences = store.preferences().board.clone();
+        let writer = PreferenceWriter::start(store);
+        let dirty = AtomicBool::new(false);
+        let mut polling = None;
+        let mut ui = start_board("quit");
+        close_board(&mut ui, &mut preferences, &writer, &dirty, None, |next| {
+            polling = Some(next.refresh_secs)
+        });
+        // The host joins the writer right after closing the board.
+        assert!(writer.finish().is_empty());
+        let saved = ConfigStore::load_from(path);
+        assert_eq!(saved.preferences().window, final_save().window);
+        assert_eq!(saved.preferences().board.refresh_secs, 900);
+        // The host follows the final save like any other.
+        assert_eq!(preferences.refresh_secs, 900);
+        assert_eq!(polling, Some(900));
+        assert!(dirty.load(Ordering::Acquire));
+        let status = ui.process.try_wait().unwrap().expect("the board exited");
+        assert_eq!(
+            status.code(),
+            Some(ACKNOWLEDGED),
+            "the board waited out its close acknowledgement"
+        );
+    }
+
+    /// Closes a board that sends nothing; returns how long Quit waited.
+    fn quit_without_a_save(mode: &str) -> Duration {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let store = ConfigStore::load_from(path.clone());
+        let mut preferences = store.preferences().board.clone();
+        let writer = PreferenceWriter::start(store);
+        let dirty = AtomicBool::new(false);
+        let mut ui = start_board(mode);
+        if mode == "gone" {
+            until("the board exits", || {
+                ui.process.try_wait().unwrap().is_some()
+            });
+        }
+        let started = Instant::now();
+        close_board(&mut ui, &mut preferences, &writer, &dirty, None, |_| {});
+        let elapsed = started.elapsed();
+        assert!(
+            ui.process.try_wait().unwrap().is_some(),
+            "the board still runs"
+        );
+        assert!(writer.finish().is_empty());
+        assert!(!path.exists());
+        assert!(!dirty.load(Ordering::Acquire));
+        assert_eq!(preferences, BoardPreferences::default());
+        elapsed
+    }
+
+    #[test]
+    fn tray_quit_kills_a_hung_board_at_the_stop_timeout() {
+        let elapsed = quit_without_a_save("hung");
+        assert!(
+            (Duration::from_secs(3)..Duration::from_secs(4)).contains(&elapsed),
+            "Quit waited {elapsed:?} for a hung board"
+        );
+    }
+
+    #[test]
+    fn tray_quit_with_the_board_already_gone_returns_at_once() {
+        let elapsed = quit_without_a_save("gone");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "Quit waited {elapsed:?} for a board that had exited"
+        );
     }
 }

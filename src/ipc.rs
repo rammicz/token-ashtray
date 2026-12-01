@@ -331,8 +331,24 @@ impl ChildProcess {
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW, including startup errors.
         }
         let mut process = command.spawn()?;
-        let mut input = process.stdin.take().expect("piped child stdin");
-        let output = process.stdout.take().expect("piped child stdout");
+        let input = process.stdin.take().expect("piped child stdin");
+        let output = BufReader::new(process.stdout.take().expect("piped child stdout"));
+        let child = Self::attach(process, input, output);
+        child.send(ParentMessage::RefreshState {
+            snapshot: feedback,
+            baseline: !allow_cues,
+        });
+        child.send(ParentMessage::Snapshot(snapshot));
+        child.send(ParentMessage::Action(action));
+        Ok(child)
+    }
+    /// Talks to `process` over `input` and `output`, which tests take from a
+    /// stand-in board after its startup lines.
+    pub(crate) fn attach(
+        process: std::process::Child,
+        mut input: impl Write + Send + 'static,
+        output: impl BufRead + Send + 'static,
+    ) -> Self {
         let (outgoing, messages) = mpsc::sync_channel::<ParentMessage>(32);
         let (results, incoming) = mpsc::channel();
         std::thread::spawn(move || {
@@ -343,7 +359,7 @@ impl ChildProcess {
             }
         });
         std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
+            for line in output.lines() {
                 let Ok(line) = line else {
                     break;
                 };
@@ -355,19 +371,12 @@ impl ChildProcess {
                 }
             }
         });
-        let child = Self {
+        Self {
             process,
             closing_to_tray: false,
             outgoing,
             incoming,
-        };
-        child.send(ParentMessage::RefreshState {
-            snapshot: feedback,
-            baseline: !allow_cues,
-        });
-        child.send(ParentMessage::Snapshot(snapshot));
-        child.send(ParentMessage::Action(action));
-        Ok(child)
+        }
     }
     pub fn send(&self, message: ParentMessage) -> bool {
         self.outgoing.try_send(message).is_ok()
@@ -375,17 +384,35 @@ impl ChildProcess {
     pub fn receive(&self) -> Option<ChildMessage> {
         self.incoming.try_recv().ok()
     }
-    pub fn stop(&mut self) {
+    /// Asks the board to quit and waits up to three seconds for it to exit.
+    /// Meanwhile it acknowledges the board's close, so the board does not
+    /// wait out its own timeout, and returns the last preferences the board
+    /// saved on the way out for the host to write (#21).
+    pub fn stop(&mut self) -> Option<crate::config::Preferences> {
         self.send(ParentMessage::Shutdown);
+        let mut last_save = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while std::time::Instant::now() < deadline {
+        loop {
+            while let Ok(message) = self.incoming.try_recv() {
+                match message {
+                    ChildMessage::SavePreferences(next) => last_save = Some(next),
+                    ChildMessage::Closed { .. } => {
+                        self.send(ParentMessage::CloseAcknowledged);
+                    }
+                    _ => {}
+                }
+            }
             if self.process.try_wait().ok().flatten().is_some() {
-                return;
+                return last_save;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let _ = self.process.kill();
         let _ = self.process.wait();
+        last_save
     }
 }
 impl Drop for ChildProcess {
