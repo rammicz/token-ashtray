@@ -61,9 +61,9 @@ fn snapshot(board: &SharedBoard, preferences: &BoardPreferences) -> TraySnapshot
 /// written. Dropping the writer waits for the queued save, so a save the host
 /// accepted is written or logged before the host returns.
 struct PreferenceWriter {
-    jobs: Option<mpsc::Sender<Preferences>>,
+    /// The job sender and the thread draining it; taken together on join.
+    worker: Option<(mpsc::Sender<Preferences>, std::thread::JoinHandle<()>)>,
     failures: mpsc::Receiver<std::io::Error>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl PreferenceWriter {
@@ -91,14 +91,13 @@ impl PreferenceWriter {
             })
             .expect("spawn the preference writer thread");
         Self {
-            jobs: Some(jobs),
+            worker: Some((jobs, thread)),
             failures,
-            thread: Some(thread),
         }
     }
 
     fn submit(&self, next: Preferences) {
-        if let Some(jobs) = &self.jobs
+        if let Some((jobs, _)) = &self.worker
             && jobs.send(next).is_err()
         {
             eprintln!("Token Ashtray: the preference writer stopped; preferences were not saved");
@@ -118,11 +117,13 @@ impl PreferenceWriter {
     }
 
     fn join(&mut self) {
-        self.jobs = None;
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            eprintln!("Token Ashtray: the preference writer panicked; preferences were not saved");
+        if let Some((jobs, thread)) = self.worker.take() {
+            drop(jobs);
+            if thread.join().is_err() {
+                eprintln!(
+                    "Token Ashtray: the preference writer panicked; preferences were not saved"
+                );
+            }
         }
     }
 }
@@ -394,7 +395,7 @@ pub(crate) fn run_with_poller(
 #[cfg(test)]
 mod quota_display_tests {
     use super::*;
-    use crate::config::{Preferences, QuotaDisplayMode};
+    use crate::config::QuotaDisplayMode;
     use token_ashtray::model::Meter;
     use token_ashtray::{platform::instance::Primary, updates::UpdaterConfig};
 
@@ -755,14 +756,21 @@ mod preference_writer_tests {
     use crate::test_wait::until;
     use std::sync::Mutex;
 
-    fn save_refresh(refresh_secs: u64) -> ChildMessage {
-        ChildMessage::SavePreferences(Preferences {
+    /// Handles a child save that sets only the refresh interval.
+    fn save_refresh(
+        refresh_secs: u64,
+        preferences: &mut BoardPreferences,
+        writer: &PreferenceWriter,
+        dirty: &AtomicBool,
+    ) {
+        let message = ChildMessage::SavePreferences(Preferences {
             board: BoardPreferences {
                 refresh_secs,
                 ..Default::default()
             },
             ..Default::default()
-        })
+        });
+        apply_preferences(message, preferences, writer, dirty, None, |_| {});
     }
 
     #[test]
@@ -784,25 +792,11 @@ mod preference_writer_tests {
         });
         let mut preferences = BoardPreferences::default();
         let dirty = AtomicBool::new(false);
-        apply_preferences(
-            save_refresh(300),
-            &mut preferences,
-            &writer,
-            &dirty,
-            None,
-            |_| {},
-        );
+        save_refresh(300, &mut preferences, &writer, &dirty);
         writing.recv_timeout(Duration::from_secs(10)).unwrap();
         for refresh_secs in [600, 900] {
             let started = Instant::now();
-            apply_preferences(
-                save_refresh(refresh_secs),
-                &mut preferences,
-                &writer,
-                &dirty,
-                None,
-                |_| {},
-            );
+            save_refresh(refresh_secs, &mut preferences, &writer, &dirty);
             let elapsed = started.elapsed();
             assert!(
                 elapsed < Duration::from_millis(100),
@@ -837,15 +831,7 @@ mod preference_writer_tests {
             Ok(())
         });
         let mut preferences = BoardPreferences::default();
-        let dirty = AtomicBool::new(false);
-        apply_preferences(
-            save_refresh(900),
-            &mut preferences,
-            &writer,
-            &dirty,
-            None,
-            |_| {},
-        );
+        save_refresh(900, &mut preferences, &writer, &AtomicBool::new(false));
         // Every host return drops the writer before main runs an installer.
         drop(writer);
         assert_eq!(*written.lock().unwrap(), [900]);
@@ -856,7 +842,6 @@ mod preference_writer_tests {
 #[cfg(all(test, windows))]
 mod held_config_tests {
     use super::*;
-    use crate::config::Preferences;
     use std::os::windows::fs::OpenOptionsExt;
 
     /// FILE_SHARE_READ alone refuses delete access, so the rename retries.
