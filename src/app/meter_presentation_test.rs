@@ -367,7 +367,7 @@ fn presentation_board_keep_status_freshness_attribution_and_modes() {
             let nodes = accessibility_nodes(&output);
             let gauge = nodes
                 .iter()
-                .find(|(_, n)| accessibility_text(n).starts_with("Gemini Models · Weekly:"))
+                .find(|(_, n)| accessibility_text(n).starts_with("Gemini · Weekly:"))
                 .unwrap()
                 .1;
             assert!(
@@ -606,5 +606,260 @@ fn passed_and_imminent_resets_render_resets_soon_across_row_detail_accesskit_and
             !tray.contains("0s") && !tray.contains("resets in Resets soon"),
             "standalone tray tooltip must not show 0s or duplicate wording (offset={offset:?}): {tray}"
         );
+    }
+}
+
+#[test]
+fn used_view_never_shows_remaining_in_meter_label_or_accesskit_and_antigravity_fits_one_line() {
+    let _clock = frozen_quota_clock();
+    let ctx = Context::default();
+    configure_visuals(&ctx);
+    ctx.enable_accesskit();
+    let legacy_cached = token_ashtray::model::Meter {
+        label: "Gemini Models · Five Hour Limit Remaining".into(),
+        used_percent: 1.0,
+        resets_at: Some(quota_now() + time::Duration::hours(4) + time::Duration::minutes(58)),
+    };
+    let concise = token_ashtray::model::Meter {
+        label: "Claude / GPT · 5h".into(),
+        used_percent: 0.0,
+        resets_at: Some(quota_now() + time::Duration::hours(4) + time::Duration::minutes(58)),
+    };
+    let mut concise_rows = 0;
+    let output = ctx.run(accessibility_input(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let l1 = quota_row_layout(ui, &legacy_cached, Status::Live, 280.0);
+            let r1 = egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(280.0, l1.height(l1.header_height)),
+            );
+            draw_quota_meter(
+                ui,
+                &legacy_cached,
+                Status::Live,
+                "",
+                Id::new("legacy"),
+                r1,
+                0,
+                QuotaDisplayMode::Used,
+            );
+
+            let l2 = quota_row_layout(ui, &concise, Status::Live, 280.0);
+            concise_rows = l2.label.rows.len();
+            let r2 = egui::Rect::from_min_size(
+                egui::pos2(0.0, 100.0),
+                egui::vec2(280.0, l2.height(l2.header_height)),
+            );
+            draw_quota_meter(
+                ui,
+                &concise,
+                Status::Live,
+                "",
+                Id::new("concise"),
+                r2,
+                0,
+                QuotaDisplayMode::Used,
+            );
+        });
+    });
+    assert_eq!(
+        concise_rows, 1,
+        "concise Antigravity 5h label must fit on one line at 280pt"
+    );
+    let visible = text(&output);
+    assert!(
+        !visible.to_ascii_lowercase().contains("remaining"),
+        "visible Used-mode text must not contain Remaining: {visible}"
+    );
+    let nodes = accessibility_nodes(&output);
+    let legacy_node = nodes
+        .iter()
+        .find(|(_, node)| accessibility_text(node).contains("1% Used"))
+        .expect("legacy cached meter accessibility node")
+        .1;
+    let legacy_text = accessibility_text(legacy_node);
+    assert!(
+        !legacy_text.to_ascii_lowercase().contains("remaining"),
+        "contradictory Used-mode label: {legacy_text}"
+    );
+}
+
+#[test]
+fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_one_line() {
+    let _clock = frozen_quota_clock();
+    let reset = Some(quota_now() + time::Duration::hours(4) + time::Duration::minutes(58));
+    let legacy_cached = token_ashtray::model::Meter {
+        label: "Gemini Models · Five Hour Limit Remaining".into(),
+        used_percent: 1.0,
+        resets_at: reset,
+    };
+    let all_filler = token_ashtray::model::Meter {
+        label: "Limit Remaining".into(),
+        used_percent: 15.0,
+        resets_at: reset,
+    };
+    let gemini_5h = token_ashtray::model::Meter {
+        label: "Gemini · 5h".into(),
+        used_percent: 1.0,
+        resets_at: reset,
+    };
+    let claude_gpt_5h = token_ashtray::model::Meter {
+        label: "Claude / GPT · 5h".into(),
+        used_percent: 0.0,
+        resets_at: reset,
+    };
+
+    for mode in [QuotaDisplayMode::Used, QuotaDisplayMode::Remaining] {
+        let ctx = Context::default();
+        configure_visuals(&ctx);
+        ctx.enable_accesskit();
+        let legacy_rect = std::cell::Cell::new(egui::Rect::NOTHING);
+        let gemini_layout = std::cell::Cell::new((0usize, false));
+        let claude_gpt_layout = std::cell::Cell::new((0usize, false));
+        let render = |events: Vec<egui::Event>| {
+            let mut input = accessibility_input();
+            input.events = events;
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let l1 = quota_row_layout(ui, &legacy_cached, Status::Live, 280.0);
+                    let r1 = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        egui::vec2(280.0, l1.height(l1.header_height)),
+                    );
+                    legacy_rect.set(r1);
+                    draw_quota_meter(
+                        ui,
+                        &legacy_cached,
+                        Status::Live,
+                        "https://example.invalid/usage/antigravity",
+                        Id::new("legacy"),
+                        r1,
+                        0,
+                        mode,
+                    );
+
+                    let l2 = quota_row_layout(ui, &gemini_5h, Status::Live, 280.0);
+                    gemini_layout.set((l2.label.rows.len(), l2.inline_countdown));
+                    let r2 = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 100.0),
+                        egui::vec2(280.0, l2.height(l2.header_height)),
+                    );
+                    draw_quota_meter(
+                        ui,
+                        &gemini_5h,
+                        Status::Live,
+                        "",
+                        Id::new("gemini-5h"),
+                        r2,
+                        0,
+                        mode,
+                    );
+
+                    let l3 = quota_row_layout(ui, &claude_gpt_5h, Status::Live, 280.0);
+                    claude_gpt_layout.set((l3.label.rows.len(), l3.inline_countdown));
+                    let r3 = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 180.0),
+                        egui::vec2(280.0, l3.height(l3.header_height)),
+                    );
+                    draw_quota_meter(
+                        ui,
+                        &claude_gpt_5h,
+                        Status::Live,
+                        "",
+                        Id::new("claude-gpt-5h"),
+                        r3,
+                        0,
+                        mode,
+                    );
+
+                    let l4 = quota_row_layout(ui, &all_filler, Status::Live, 280.0);
+                    let r4 = egui::Rect::from_min_size(
+                        egui::pos2(0.0, 260.0),
+                        egui::vec2(280.0, l4.height(l4.header_height)),
+                    );
+                    draw_quota_meter(
+                        ui,
+                        &all_filler,
+                        Status::Live,
+                        "",
+                        Id::new("all-filler"),
+                        r4,
+                        0,
+                        mode,
+                    );
+                });
+            })
+        };
+
+        let initial = render(vec![]);
+        assert_eq!(
+            gemini_layout.get(),
+            (1, true),
+            "Gemini · 5h must fit on 1 line with inline countdown at 280pt"
+        );
+        assert_eq!(
+            claude_gpt_layout.get(),
+            (1, true),
+            "Claude / GPT · 5h must fit on 1 line with inline countdown at 280pt"
+        );
+        let visible = text(&initial);
+        assert!(
+            !visible.to_ascii_lowercase().contains("remaining"),
+            "meter titles must never contain Remaining in {mode:?}: {visible}"
+        );
+        assert!(
+            visible.lines().any(|line| line == "Gemini Models · Five Hour"),
+            "sanitized legacy title stays visible: {visible}"
+        );
+        assert!(
+            visible.lines().any(|line| line == "Quota"),
+            "all-filler legacy label falls back to Quota: {visible}"
+        );
+
+        let nodes = accessibility_nodes(&initial);
+        let legacy_node = nodes
+            .iter()
+            .find(|(_, node)| accessibility_text(node).starts_with("Gemini Models · Five Hour:"))
+            .expect("sanitized legacy accessibility node")
+            .1;
+        let expected_value = if mode == QuotaDisplayMode::Used {
+            "Gemini Models · Five Hour: 1% Used"
+        } else {
+            "Gemini Models · Five Hour: 99% Remaining"
+        };
+        assert!(
+            accessibility_text(legacy_node).starts_with(expected_value),
+            "unexpected AccessKit text in {mode:?}: {}",
+            accessibility_text(legacy_node)
+        );
+        let filler_node = nodes
+            .iter()
+            .find(|(_, node)| accessibility_text(node).starts_with("Quota:"))
+            .expect("all-filler Quota fallback accessibility node")
+            .1;
+        assert!(
+            accessibility_text(filler_node).starts_with(if mode == QuotaDisplayMode::Used {
+                "Quota: 15% Used"
+            } else {
+                "Quota: 85% Remaining"
+            })
+        );
+
+        // Hover tooltip matches sanitized title and active mode.
+        let pos = legacy_rect.get().center();
+        let _ = render(vec![egui::Event::PointerMoved(pos)]);
+        let _ = render(vec![egui::Event::PointerMoved(pos)]);
+        let hover = render(vec![]);
+        let hover_text = text(&hover);
+        assert!(
+            hover_text.contains(expected_value),
+            "tooltip must use sanitized title and mode ({mode:?}): {hover_text}"
+        );
+        if mode == QuotaDisplayMode::Used {
+            assert!(
+                !hover_text.to_ascii_lowercase().contains("remaining"),
+                "Used-mode tooltip must not contain Remaining: {hover_text}"
+            );
+        }
     }
 }

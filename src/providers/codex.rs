@@ -97,7 +97,7 @@ fn windows(value: &Value, prefix: &str) -> Vec<Meter> {
             let used_percent = percent100(&window["used_percent"])?;
             let seconds = window["limit_window_seconds"].as_i64();
             let label = match seconds {
-                Some(18000) => "5 hours".into(),
+                Some(18000) => "5h".into(),
                 Some(604800) => "Weekly".into(),
                 Some(n) => crate::model::duration_label(n),
                 None => key.replace('_', " "),
@@ -496,7 +496,7 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(usage.meters.len(), 2);
-        assert_eq!(usage.meters[0].label, "GPT-5.3-Codex-Spark 5 hours");
+        assert_eq!(usage.meters[0].label, "GPT-5.3-Codex-Spark 5h");
         assert_eq!(usage.meters[1].label, "GPT-5.3-Codex-Spark Weekly");
         assert_eq!(usage.meters[0].used_percent, 20.0);
         assert_eq!(usage.meters[1].used_percent, 40.0);
@@ -514,5 +514,22 @@ mod tests {
         assert_eq!(additional_name(&redacted_name), "codex_bengalfox");
         let absent = serde_json::json!({"limit_name": "  ", "metered_feature": "<redacted>"});
         assert_eq!(additional_name(&absent), "Additional");
+    }
+
+    #[test]
+    fn five_hour_windows_render_compactly_for_primary_and_code_review() {
+        let usage = Codex
+            .parse(&serde_json::json!({
+                "rate_limit": {
+                    "primary_window": {"used_percent": 15, "limit_window_seconds": 18000},
+                    "secondary_window": {"used_percent": 30, "limit_window_seconds": 604800}
+                },
+                "code_review_rate_limit": {
+                    "primary_window": {"used_percent": 5, "limit_window_seconds": 18000}
+                }
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["5h", "Weekly", "Code review 5h"]);
     }
 }

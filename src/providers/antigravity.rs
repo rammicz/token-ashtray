@@ -76,12 +76,15 @@ impl Provider for Antigravity {
             .into_iter()
             .flatten()
             .flat_map(|group| {
-                let group_name = group["name"].as_str().map(str::trim).unwrap_or("");
+                let group_name = group["name"]
+                    .as_str()
+                    .map(shorten_group_name)
+                    .unwrap_or_default();
                 group["buckets"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(move |bucket| bucket_meter(group_name, bucket))
+                    .filter_map(move |bucket| bucket_meter(&group_name, bucket))
             })
             .collect();
         if meters.is_empty() {
@@ -131,21 +134,76 @@ impl Provider for Antigravity {
     }
 }
 
+fn shorten_group_name(raw: &str) -> String {
+    let mut tokens: Vec<&str> = raw.split_whitespace().collect();
+    if tokens.len() > 1
+        && tokens
+            .last()
+            .is_some_and(|token| token.eq_ignore_ascii_case("models"))
+    {
+        tokens.pop();
+    }
+    let len = tokens.len();
+    tokens
+        .into_iter()
+        .enumerate()
+        .map(|(index, token)| {
+            if index > 0 && index + 1 < len && token.eq_ignore_ascii_case("and") {
+                "/"
+            } else {
+                token
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn canonical_window_label(raw: &str, match_prefix: bool) -> Option<&'static str> {
+    let parts: Vec<String> = raw
+        .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '_' | '-'))
+        .filter(|part| !part.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    match refs.as_slice() {
+        ["weekly"] => Some("Weekly"),
+        ["five", "hour" | "hours"] | ["5", "hour" | "hours"] | ["5h"] => Some("5h"),
+        ["daily"] | ["24h"] => Some("Daily"),
+        ["weekly", ..] if match_prefix => Some("Weekly"),
+        ["five", "hour" | "hours", ..] | ["5", "hour" | "hours", ..] | ["5h", ..]
+            if match_prefix =>
+        {
+            Some("5h")
+        }
+        ["daily", ..] | ["24h", ..] if match_prefix => Some("Daily"),
+        _ => None,
+    }
+}
+
+fn normalize_bucket_window(bucket: &Value) -> Option<String> {
+    if let Some(window) = bucket["window"]
+        .as_str()
+        .and_then(|raw| canonical_window_label(raw, false))
+    {
+        return Some(window.to_owned());
+    }
+    let name = bucket["name"].as_str()?;
+    if let Some(window) = canonical_window_label(name, true) {
+        return Some(window.to_owned());
+    }
+    let sanitized = crate::model::sanitize_meter_label(name);
+    (!sanitized.is_empty()).then_some(sanitized)
+}
+
 fn bucket_meter(group: &str, bucket: &Value) -> Option<Meter> {
     // Only plain JSON numbers: a string or out-of-range value has no verified
     // meaning (unavailable, unlimited and similar states are unobserved).
     let remaining = bucket["remaining_fraction"]
         .as_f64()
         .filter(|fraction| (0.0..=1.0).contains(fraction))?;
-    let window = match bucket["window"].as_str() {
-        Some("weekly") => "Weekly",
-        _ => bucket["name"]
-            .as_str()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())?,
-    };
+    let window = normalize_bucket_window(bucket)?;
     let label = if group.is_empty() {
-        window.to_owned()
+        window
     } else {
         format!("{group} · {window}")
     };
@@ -720,10 +778,7 @@ mod tests {
             .iter()
             .map(|meter| meter.label.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(
-            labels,
-            ["Gemini Models · Weekly", "Claude and GPT models · Weekly"]
-        );
+        assert_eq!(labels, ["Gemini · Weekly", "Claude / GPT · Weekly"]);
         let reset = time::OffsetDateTime::parse("2000-01-01T00:00:00Z", &Rfc3339).unwrap();
         for meter in &usage.meters {
             assert_eq!(meter.used_percent, 0.0);
@@ -768,6 +823,7 @@ mod tests {
             serde_json::json!({"window": "weekly", "remaining_fraction": -0.1}),
             serde_json::json!({"window": "weekly", "remaining_fraction": 1.5}),
             serde_json::json!({"remaining_fraction": 0.5}),
+            serde_json::json!({"window": "custom", "name": "Limit Remaining", "remaining_fraction": 0.5}),
         ] {
             assert!(
                 Antigravity
@@ -781,10 +837,7 @@ mod tests {
                 {"window": "daily", "name": "Daily Limit Remaining", "remaining_fraction": 0.5}
             ])))
             .unwrap();
-        assert_eq!(
-            other_window.meters[0].label,
-            "Gemini Models · Daily Limit Remaining"
-        );
+        assert_eq!(other_window.meters[0].label, "Gemini · Daily");
     }
 
     #[test]
@@ -973,6 +1026,76 @@ mod tests {
         stat_shows_exit(Err(std::io::Error::from(
             std::io::ErrorKind::PermissionDenied,
         )));
+    }
+
+    #[test]
+    fn antigravity_labels_are_concise_use_5h_and_strip_remaining() {
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {
+                    "name": "Gemini Models",
+                    "buckets": [
+                        {"window": "weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 0.06},
+                        {"window": "five_hour", "name": "Five Hour Limit Remaining", "remaining_fraction": 0.99},
+                        {"window": "daily", "name": "Daily Limit Remaining", "remaining_fraction": 0.5},
+                        {"window": "custom", "name": "Burst Limit Remaining", "remaining_fraction": 0.8}
+                    ]
+                },
+                {
+                    "name": "Claude and GPT models",
+                    "buckets": [
+                        {"window": "weekly", "name": "Weekly Limit Remaining", "remaining_fraction": 1.0},
+                        {"window": "five_hour", "name": "Five Hour Limit Remaining", "remaining_fraction": 1.0}
+                    ]
+                }
+            ]}}
+        });
+        let usage = Antigravity.parse(&payload).unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Gemini · Weekly",
+                "Gemini · 5h",
+                "Gemini · Daily",
+                "Gemini · Burst",
+                "Claude / GPT · Weekly",
+                "Claude / GPT · 5h",
+            ]
+        );
+        for label in labels {
+            assert!(!label.to_ascii_lowercase().contains("remaining"), "{label}");
+        }
+    }
+
+    #[test]
+    fn antigravity_handles_missing_window_names_bare_models_group_and_5h_variants() {
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {
+                    "name": "Models",
+                    "buckets": [
+                        {"name": "Five Hour Limit Remaining", "remaining_fraction": 0.5},
+                        {"window": "unknown", "name": "5 Hour Quota", "remaining_fraction": 0.4},
+                        {"window": "five-hour", "remaining_fraction": 0.3},
+                        {"window": "24h", "remaining_fraction": 0.2}
+                    ]
+                }
+            ]}}
+        });
+        let usage = Antigravity.parse(&payload).unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Models · 5h",
+                "Models · 5h",
+                "Models · 5h",
+                "Models · Daily",
+            ]
+        );
     }
 
     #[cfg(target_os = "linux")]

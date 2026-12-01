@@ -149,7 +149,12 @@ fn kimi_window_label(item: &Value, index: usize) -> String {
     ) {
         let unit = unit.trim();
         if duration > 0 && !unit.is_empty() {
-            return format!("{duration} {}", unit.to_lowercase());
+            return match unit.to_ascii_uppercase().as_str() {
+                "HOUR" | "HOURS" => format!("{duration}h"),
+                "DAY" | "DAYS" => format!("{duration}d"),
+                "MINUTE" | "MINUTES" => format!("{duration}m"),
+                _ => format!("{duration} {}", unit.to_lowercase()),
+            };
         }
     }
     for key in ["name", "label", "title", "scope"] {
@@ -159,7 +164,10 @@ fn kimi_window_label(item: &Value, index: usize) -> String {
             .map(str::trim)
             .filter(|text| !text.is_empty() && !text.eq_ignore_ascii_case("<redacted>"))
         {
-            return text.to_owned();
+            let sanitized = crate::model::sanitize_meter_label(text);
+            if !sanitized.is_empty() {
+                return sanitized;
+            }
         }
     }
     format!("Window {}", index + 1)
@@ -488,7 +496,7 @@ mod tests {
         assert_eq!(enveloped.meters.len(), 2);
         assert_eq!(enveloped.meters[0].label, "Total");
         assert_eq!(enveloped.meters[0].used_percent, 12.5);
-        assert_eq!(enveloped.meters[1].label, "3 hour");
+        assert_eq!(enveloped.meters[1].label, "3h");
         assert_eq!(enveloped.meters[1].used_percent, 25.0);
 
         // Edge cases: empty earlier list key falls through, redacted/blank labels fall back
@@ -513,6 +521,28 @@ mod tests {
         assert_eq!(edge.meters[0].label, "Window 1");
         assert_eq!(edge.meters[0].used_percent, 60.0);
         assert!(edge.meters[0].resets_at.is_some());
+    }
+
+    #[test]
+    fn compact_duration_units_and_sanitized_fallback_labels() {
+        let usage = Kimi
+            .parse(&json!({
+                "limits": [
+                    {"detail": {"used_percent": 10}, "window": {"duration": 5, "timeUnit": "HOUR"}},
+                    {"detail": {"used_percent": 20}, "window": {"duration": 3, "timeUnit": "HOURS"}},
+                    {"detail": {"used_percent": 30}, "window": {"duration": 1, "timeUnit": "DAY"}},
+                    {"detail": {"used_percent": 40}, "window": {"duration": 30, "timeUnit": "MINUTES"}},
+                    {"detail": {"used_percent": 50}, "name": "Burst Limit Remaining"},
+                    {"detail": {"used_percent": 60}, "name": "Limit Remaining", "label": "Coding Remaining"},
+                    {"detail": {"used_percent": 70}, "name": "Limit Remaining", "label": "Remaining"}
+                ]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["5h", "3h", "1d", "30m", "Burst", "Coding", "Window 7"]
+        );
     }
 
     const KIMI_USAGE_JSON: &str = r#"{"usage":{"limit":100,"remaining":75}}"#;

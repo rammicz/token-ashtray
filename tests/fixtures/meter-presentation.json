@@ -6,7 +6,7 @@
     "price": null,
     "meters": [
       {
-        "label": "Gemini Models \u00b7 Weekly",
+        "label": "Gemini \u00b7 Weekly",
         "used_percent": 25,
         "resets_at": [
           2027,
@@ -21,7 +21,7 @@
         ]
       },
       {
-        "label": "Claude and GPT models \u00b7 Weekly",
+        "label": "Claude / GPT \u00b7 Weekly",
         "used_percent": 50,
         "resets_at": [
           2027,

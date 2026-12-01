@@ -2956,6 +2956,15 @@ impl QuotaRowLayout {
             }
     }
 }
+fn display_meter_label(label: &str) -> String {
+    let sanitized = token_ashtray::model::sanitize_meter_label(label);
+    if sanitized.is_empty() {
+        "Quota".into()
+    } else {
+        sanitized
+    }
+}
+
 fn quota_row_layout(
     ui: &egui::Ui,
     meter: &token_ashtray::model::Meter,
@@ -2975,7 +2984,7 @@ fn quota_row_layout(
         width
     };
     let label = ui.painter().layout(
-        meter.label.clone(),
+        display_meter_label(&meter.label),
         egui::FontId::proportional(14.0),
         palette(ui.ctx()).text,
         label_width.max(1.0),
@@ -3166,6 +3175,7 @@ fn draw_quota_meter_layout(
     let displayed = mode.percent(meter.used_percent);
     let value_label = mode.percent_label(meter.used_percent);
     let detail_text = quota_detail(meter, status);
+    let display_label = layout.label.job.text.clone();
     let label_height = layout.label.size().y;
     ui.painter()
         .galley(rect.min, layout.label, palette(ui.ctx()).text);
@@ -3212,16 +3222,12 @@ fn draw_quota_meter_layout(
             .clone()
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(format!(
-                "{}: {} {} — {detail_text} — open provider usage page",
-                meter.label,
-                value_label,
+                "{display_label}: {value_label} {} — {detail_text} — open provider usage page",
                 mode.label()
             ));
     } else {
         response.clone().on_hover_text(format!(
-            "{}: {} {} — {detail_text} — provider did not report a usage page",
-            meter.label,
-            value_label,
+            "{display_label}: {value_label} {} — {detail_text} — provider did not report a usage page",
             mode.label()
         ));
     }
@@ -3234,9 +3240,7 @@ fn draw_quota_meter_layout(
             },
             true,
             format!(
-                "{}: {} {}; {detail_text}. {}",
-                meter.label,
-                value_label,
+                "{display_label}: {value_label} {}; {detail_text}. {}",
                 mode.label(),
                 if link.is_empty() {
                     "Provider did not report a usage page"
@@ -4881,7 +4885,7 @@ mod quota_display_tests {
     #[test]
     fn codex_windows_keep_their_reported_model_and_window_identity() {
         let labels = [
-            "GPT-5.3-Codex-Spark 5 hours",
+            "GPT-5.3-Codex-Spark 5h",
             "GPT-5.3-Codex-Spark Weekly",
             "Weekly",
             "Custom model rolling allowance",

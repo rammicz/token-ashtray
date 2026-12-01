@@ -152,7 +152,7 @@ impl Provider for Claude {
         let mut meters = Vec::new();
         let mut seen = HashSet::new();
         for (key, label) in [
-            ("five_hour", "5 hours"),
+            ("five_hour", "5h"),
             ("seven_day", "Weekly"),
             ("seven_day_opus", "Opus weekly"),
             ("seven_day_sonnet", "Sonnet weekly"),
@@ -245,15 +245,20 @@ fn limit_label(entry: &Value) -> Option<String> {
     }
 
     if let Some(name) = name {
-        return Some(with_scope(scope, name, false));
+        let sanitized = crate::model::sanitize_meter_label(name);
+        if !sanitized.is_empty() {
+            return Some(with_scope(scope, &sanitized, false));
+        }
     }
     if let Some(kind) = kind {
-        let humanized = humanize_words(kind);
+        let humanized = crate::model::sanitize_meter_label(&humanize_words(kind));
         if !humanized.is_empty() {
             return Some(with_scope(scope, &humanized, true));
         }
     }
-    scope.map(str::to_owned)
+    scope
+        .map(crate::model::sanitize_meter_label)
+        .filter(|text| !text.is_empty())
 }
 
 fn with_scope(scope: Option<&str>, text: &str, capitalize_unprefixed: bool) -> String {
@@ -271,9 +276,13 @@ fn with_scope(scope: Option<&str>, text: &str, capitalize_unprefixed: bool) -> S
 }
 
 fn canonical_kind_label(key: &str, scope: Option<&str>) -> Option<String> {
-    match key {
+    let base = key
+        .strip_suffix("_all")
+        .or_else(|| key.strip_suffix("_scoped"))
+        .unwrap_or(key);
+    match base {
         "five_hour" | "5h" | "5_hour" | "5_hours" | "session" | "session_5h" => {
-            Some(scope.map_or_else(|| "5 hours".into(), |scope| format!("{scope} 5 hours")))
+            Some(scope.map_or_else(|| "5h".into(), |scope| format!("{scope} 5h")))
         }
         "seven_day" | "7d" | "7_day" | "7_days" | "weekly" => {
             Some(scope.map_or_else(|| "Weekly".into(), |scope| format!("{scope} weekly")))
@@ -530,7 +539,7 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("5 hours", 18.0, true),
+                ("5h", 18.0, true),
                 ("Weekly", 4.0, true),
                 ("Haiku 4.5 weekly", 1.0, false),
                 ("claude-sonnet-4-5 weekly", 0.5, false),
@@ -571,7 +580,7 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("5 hours", 18.0),
+                ("5h", 18.0),
                 ("Weekly", 4.0),
                 ("Cowork weekly", 22.0),
                 ("Sonnet 4.5 weekly", 15.0),
@@ -618,7 +627,7 @@ mod tests {
         });
         let usage = Claude.parse(&mixed).unwrap();
         assert_eq!(usage.meters.len(), 1);
-        assert_eq!(usage.meters[0].label, "5 hours");
+        assert_eq!(usage.meters[0].label, "5h");
         assert_eq!(usage.meters[0].used_percent, 25.0);
     }
 
@@ -658,7 +667,7 @@ mod tests {
                 ("OAuth apps weekly", 10.0),
                 ("Cowork weekly", 30.0),
                 ("claude-opus-4 weekly", 100.0),
-                ("Opus 5 hours", 7.0),
+                ("Opus 5h", 7.0),
                 ("Monthly tokens", 42.0),
                 ("Sonnet 4.5 daily", 11.0),
             ]
@@ -1040,5 +1049,51 @@ mod tests {
         assert_eq!(usage_reqs.len(), 1);
         assert_eq!(refresh_reqs.len(), 1);
         assert_eq!(profile_reqs.len(), 0);
+    }
+
+    #[test]
+    fn claude_canonicalizes_5h_and_deduplicates_weekly_all_and_weekly_scoped() {
+        let usage = Claude
+            .parse(&serde_json::json!({
+                "five_hour": {"utilization": 12.0},
+                "seven_day": {"utilization": 100.0},
+                "limits": [
+                    {"kind": "weekly_all", "percent": 100},
+                    {"kind": "weekly_scoped", "scope": "Fable", "percent": 0}
+                ]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["5h", "Weekly", "Fable weekly"]);
+    }
+
+    #[test]
+    fn claude_canonicalizes_all_and_scoped_5h_and_sanitizes_fallback_labels() {
+        let usage = Claude
+            .parse(&serde_json::json!({
+                "limits": [
+                    {"kind": "five_hour_all", "percent": 10},
+                    {"kind": "session_all", "percent": 20},
+                    {"kind": "five_hour_scoped", "scope": "Opus", "percent": 30},
+                    {"kind": "session_scoped", "scope": "Sonnet", "percent": 40},
+                    {"kind": "weekly_scoped", "percent": 50},
+                    {"kind": "weekly_all", "scope": "Haiku", "percent": 60},
+                    {"name": "Burst Limit Remaining", "percent": 70},
+                    {"name": "Limit Remaining", "percent": 80}
+                ]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "5h",
+                "Opus 5h",
+                "Sonnet 5h",
+                "Weekly",
+                "Haiku weekly",
+                "Burst",
+            ]
+        );
     }
 }

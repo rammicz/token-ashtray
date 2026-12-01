@@ -164,6 +164,48 @@ pub fn reset_detail_label(resets_at: OffsetDateTime, now: OffsetDateTime) -> Str
     }
 }
 
+/// Strip mode-contradicting polarity words ("Remaining", "Used") and adjacent
+/// or trailing "Limit" filler from a meter label while preserving meaningful
+/// words and whole-word boundaries (e.g. "Auto usage", "Unlimited").
+pub fn sanitize_meter_label(raw: &str) -> String {
+    raw.split('·')
+        .map(sanitize_meter_segment)
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn is_separator_token(token: &str) -> bool {
+    matches!(token, "-" | "–" | "—" | ":" | "/")
+}
+
+fn sanitize_meter_segment(segment: &str) -> String {
+    let mut tokens: Vec<&str> = Vec::new();
+    for token in segment.split_whitespace() {
+        if token.eq_ignore_ascii_case("remaining") || token.eq_ignore_ascii_case("used") {
+            if tokens
+                .last()
+                .is_some_and(|prev| prev.eq_ignore_ascii_case("limit"))
+            {
+                tokens.pop();
+            }
+            continue;
+        }
+        tokens.push(token);
+    }
+    while tokens
+        .last()
+        .is_some_and(|token| token.eq_ignore_ascii_case("limit") || is_separator_token(token))
+    {
+        tokens.pop();
+    }
+    let start = tokens
+        .iter()
+        .position(|token| !is_separator_token(token))
+        .unwrap_or(tokens.len());
+    tokens[start..].join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +333,42 @@ mod tests {
         // `duration_label` stays unchanged for `last_updated_label` and Codex window labels.
         assert_eq!(duration_label(0), "0s");
         assert_eq!(duration_label(-5), "0s");
+    }
+
+    #[test]
+    fn sanitize_meter_label_strips_polarity_and_filler_while_preserving_meaningful_words() {
+        for (raw, expected) in [
+            ("Weekly", "Weekly"),
+            ("5h", "5h"),
+            ("Gemini · 5h", "Gemini · 5h"),
+            ("Claude / GPT · Weekly", "Claude / GPT · Weekly"),
+            ("Five Hour Limit Remaining", "Five Hour"),
+            ("Daily limit remaining", "Daily"),
+            ("Burst LIMIT USED", "Burst"),
+            ("Custom Remaining", "Custom"),
+            ("Custom Used", "Custom"),
+            ("Weekly Limit", "Weekly"),
+            (
+                "Gemini Models · Five Hour Limit Remaining",
+                "Gemini Models · Five Hour",
+            ),
+            ("Gemini · Limit Remaining", "Gemini"),
+            ("Gemini   ·   5h  ", "Gemini · 5h"),
+            ("Burst - Remaining", "Burst"),
+            ("Remaining - Burst", "Burst"),
+            ("Burst Limit - Remaining", "Burst"),
+            ("Rate limit 5h", "Rate limit 5h"),
+            ("Auto usage", "Auto usage"),
+            ("Reported plan usage", "Reported plan usage"),
+            ("Unlimited", "Unlimited"),
+            ("Reused quota", "Reused quota"),
+            ("Limit Remaining", ""),
+            ("Remaining", ""),
+            ("Used", ""),
+            ("Limit", ""),
+            ("   ·  Remaining  · ", ""),
+        ] {
+            assert_eq!(sanitize_meter_label(raw), expected, "{raw}");
+        }
     }
 }

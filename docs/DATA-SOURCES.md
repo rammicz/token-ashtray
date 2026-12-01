@@ -123,20 +123,23 @@ Notes:
   do not refresh eagerly on every poll.
 - Absent `claudeAiOauth` inside an otherwise present file means the user is
   logged in by another method — treat as `Reconnect`, not `Error`.
-- Supported top-level quota windows: `five_hour` ("5 hours"), `seven_day`
+- Supported top-level quota windows: `five_hour` ("5h"), `seven_day`
   ("Weekly"), `seven_day_opus` ("Opus weekly"), `seven_day_sonnet` ("Sonnet
   weekly"), `seven_day_oauth_apps` ("OAuth apps weekly"), and
   `seven_day_cowork` ("Cowork weekly").
 - Dynamic `limits[]` entries are parsed using explicit `0–100` percentage
   scaling (`percent` or `utilization`) and `resets_at` / `reset_at`, deriving
   neutral labels from `kind`, `scope` (`scope.model.display_name`,
-  `scope.display_name`, `scope.model.id`, `scope.surface`), and `name`. Entries
-  with `is_active: false` are retained (in observed payloads, `is_active`
-  identifies the tightest window rather than enabled state). Entries are
-  deduplicated case-insensitively against already-parsed top-level windows and
-  earlier `limits[]` entries; entries with missing/invalid percentages or with
-  all-missing, blank, or `"<redacted>"` label fields are skipped rather than
-  defaulting to `0%` or synthetic labels.
+  `scope.display_name`, `scope.model.id`, `scope.surface`), and `name`
+  (canonicalizing `_all`/`_scoped` suffixes such as `weekly_all` → `"Weekly"`,
+  `weekly_scoped` → `"{scope} weekly"`, and five-hour/session kinds to `"5h"` /
+  `"{scope} 5h"`, and stripping mode-polarity/filler words from fallback text).
+  Entries with `is_active: false` are retained (in observed payloads,
+  `is_active` identifies the tightest window rather than enabled state). Entries
+  are deduplicated case-insensitively against already-parsed top-level windows
+  and earlier `limits[]` entries; entries with missing/invalid percentages or
+  with all-missing, blank, filler-only, or `"<redacted>"` label fields are
+  skipped rather than defaulting to `0%` or synthetic labels.
 - Billing and unrecognised codename fields (`extra_usage`, `spend`, e.g.
   `nimbus_quill`) are ignored and never emitted as quota meters.
 
@@ -463,9 +466,10 @@ Notes:
 - Response parsing accepts top-level `usage` ("Total") and list wrappers
   `limits`, `usages`, `quotas`, `windows`, and `data` (where `data` may be a
   direct JSON array or an envelope object wrapping `usage` / list keys). Window
-  labels derive from `window.{duration,timeUnit}` or item `name`, `label`,
-  `title`, or `scope` (ignoring blank or `"<redacted>"` values) before falling
-  back to `Window N`.
+  labels derive from `window.{duration,timeUnit}` (formatted compactly as
+  `{n}h`/`{n}d`/`{n}m` for hour/day/minute units) or polarity-sanitized item
+  `name`, `label`, `title`, or `scope` (ignoring blank, filler-only, or
+  `"<redacted>"` values) before falling back to `Window N`.
 - Each meter accepts explicit `0–100` `used_percent` / `usedPercent`, a
   `0.0..=1.0` `remaining_fraction` (`(1 − f) × 100`), or `limit` (`> 0`) with
   `used` / `remaining`, plus reset aliases `resets_at`, `reset_at`, `resetAt`,
@@ -609,8 +613,13 @@ bucket under `command.data.groups[].buckets[]` becomes one meter when:
   rendering of `1` establish the direction; the
   [status-line documentation](https://antigravity.google/docs/cli/statusline)
   also shows fractional values below one for a weekly quota.
-- The label is `<group name> · Weekly` for `window: weekly`; any other window
-  uses the bucket's own `name`, and a bucket with neither is skipped.
+- Group names are shortened by stripping a trailing `models` word and replacing
+  `and` with `/` (e.g. `Gemini Models` → `Gemini`, `Claude and GPT models` →
+  `Claude / GPT`). Known windows normalize case-insensitively from `window` or
+  `name` (`weekly` → `Weekly`, five-hour variants → `5h`, daily/`24h` →
+  `Daily`); unrecognized buckets sanitize `name` to strip mode-polarity filler
+  (`Limit Remaining`, `Remaining`, `Used`, trailing `Limit`), and a bucket with
+  no surviving window label is skipped.
 - `reset_time` is used when it is an RFC 3339 timestamp; otherwise the meter
   has no reset.
 
