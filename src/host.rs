@@ -1,6 +1,6 @@
 //! Persistent tray owner. The only scheduler and credential access live here.
 use crate::{
-    config::{BoardPreferences, ConfigStore},
+    config::{BoardPreferences, ConfigStore, Preferences},
     ipc::{ChildMessage, ChildProcess, ParentMessage},
     platform::{self, TrayAction, TrayProvider, TraySnapshot, instance::Listener},
     preference_writer::PreferenceWriter,
@@ -79,26 +79,47 @@ fn apply_preferences(
     writer.submit(next);
 }
 
-/// Closes the board on Quit. Its final save is applied like any other, so the
-/// writer, joined after this, writes it (#21). Polling is not rescheduled,
-/// because the poller stops next.
+fn accept_restart(
+    next: Preferences,
+    preferences: &mut BoardPreferences,
+    writer: &PreferenceWriter,
+    dirty: &AtomicBool,
+    updater: Option<&Updater>,
+) {
+    apply_preferences(
+        ChildMessage::SavePreferences(next),
+        preferences,
+        writer,
+        dirty,
+        updater,
+        |_| {},
+    );
+    if let Some(updater) = updater {
+        updater.request_apply_and_restart();
+    }
+}
+
+/// Drains the board's final messages on Quit or after it has exited. The
+/// host's preference writer still receives the final save (#21).
 fn close_board(
     ui: &mut ChildProcess,
     preferences: &mut BoardPreferences,
     writer: &PreferenceWriter,
     dirty: &AtomicBool,
     updater: Option<&Updater>,
-) {
-    if let Some(next) = ui.stop() {
+    update_polling: impl FnOnce(&BoardPreferences),
+) -> bool {
+    if let Some(next) = ui.stop(|next| accept_restart(next, preferences, writer, dirty, updater)) {
         apply_preferences(
             ChildMessage::SavePreferences(next),
             preferences,
             writer,
             dirty,
             updater,
-            |_| {},
+            update_polling,
         );
     }
+    ui.restart_accepted()
 }
 
 // A successful UI exit is terminal only without the close-to-tray handshake.
@@ -106,9 +127,47 @@ fn child_exit_quits_host(closing_to_tray: bool, success: bool) -> bool {
     !closing_to_tray && success
 }
 
+#[derive(Default)]
+struct PendingBoardActions {
+    update_dialog: bool,
+    other: Option<TrayAction>,
+}
+
+impl PendingBoardActions {
+    fn deliver(&mut self, send: impl FnOnce(TrayAction) -> bool) {
+        if self.update_dialog {
+            self.update_dialog = !send(TrayAction::CheckForUpdates);
+        } else if let Some(action) = self.other
+            && send(action)
+        {
+            self.other = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn tray_check_dialog_survives_a_busy_board_queue_and_another_action() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let deliver = |action| sender.try_send(action).is_ok();
+        sender.try_send(TrayAction::OpenBoard).unwrap();
+        let mut pending = PendingBoardActions {
+            update_dialog: true,
+            ..Default::default()
+        };
+        pending.deliver(deliver);
+        pending.other = Some(TrayAction::About);
+        assert_eq!(receiver.try_recv().unwrap(), TrayAction::OpenBoard);
+        pending.deliver(deliver);
+        assert_eq!(receiver.try_recv().unwrap(), TrayAction::CheckForUpdates);
+        pending.deliver(deliver);
+        assert_eq!(receiver.try_recv().unwrap(), TrayAction::About);
+        pending.deliver(deliver);
+        assert!(receiver.try_recv().is_err());
+    }
 
     #[test]
     fn acknowledged_close_to_tray_keeps_host_alive_after_child_exit() {
@@ -172,13 +231,17 @@ pub(crate) fn run_with_poller(
     let mut sent_status = None;
     let mut child = None::<ChildProcess>;
     let mut allow_startup_cues = !start_minimized;
-    let mut pending = (!start_minimized).then_some(TrayAction::OpenBoard);
+    let mut pending = PendingBoardActions {
+        other: (!start_minimized).then_some(TrayAction::OpenBoard),
+        ..Default::default()
+    };
     let mut quitting = false;
     let mut last_tooltip = Instant::now();
-    while !quitting {
+    'host: while !quitting {
         // Windows tray HWNDs belong to this main thread, even with no UI child.
         platform::pump_events();
         if let Some(ui) = child.as_mut() {
+            ui.retry_close_acknowledgment();
             while let Some(message) = ui.receive() {
                 match message {
                     ChildMessage::Refresh { request } => {
@@ -200,29 +263,37 @@ pub(crate) fn run_with_poller(
                             updater.check_now();
                         }
                     }
-                    // The Closed { quit: true } that follows ends the loop.
-                    ChildMessage::ApplyUpdateAndRestart => {
-                        if let Some(updater) = updater {
-                            updater.request_apply_and_restart();
-                        }
+                    ChildMessage::ApplyUpdateAndRestart {
+                        request,
+                        preferences: next,
+                    } => {
+                        accept_restart(next, &mut preferences, &writer, &dirty, updater);
+                        ui.acknowledge_restart(request);
+                        break 'host;
                     }
                     ChildMessage::Closed { quit } => {
                         ui.closing_to_tray = !quit;
                         quitting |= quit;
-                        ui.send(ParentMessage::CloseAcknowledged);
+                        ui.acknowledge_close();
                     }
                 }
             }
             if let Some(status) = ui.process.try_wait().map_err(|error| error.to_string())? {
-                if child_exit_quits_host(ui.closing_to_tray, status.success()) {
-                    quitting = true;
-                }
-                if !status.success() {
+                // The pipe reader can still have buffered messages after the process exits.
+                let restart_accepted =
+                    close_board(ui, &mut preferences, &writer, &dirty, updater, |next| {
+                        poller.set_settings(settings(next));
+                    });
+                quitting |= child_exit_quits_host(ui.closing_to_tray, status.success());
+                if !status.success() && !restart_accepted {
                     eprintln!(
                         "Token Ashtray: native UI exited unexpectedly; use Open board to reopen it."
                     );
                 }
                 child = None;
+                if restart_accepted {
+                    break 'host;
+                }
             }
         }
         for error in writer.failures() {
@@ -282,9 +353,9 @@ pub(crate) fn run_with_poller(
                     if let Some(updater) = updater {
                         updater.check_now();
                     }
-                    pending = Some(TrayAction::CheckForUpdates);
+                    pending.update_dialog = true;
                 }
-                action => pending = Some(action),
+                action => pending.other = Some(action),
             }
         }
         if quitting {
@@ -294,37 +365,34 @@ pub(crate) fn run_with_poller(
         // waits for this loop, so a launch during Quit is not swallowed.
         while let Some(request) = activation.and_then(Listener::try_next) {
             request.acknowledge();
-            pending = Some(TrayAction::OpenBoard);
+            pending.other = Some(TrayAction::OpenBoard);
         }
-        if let Some(action) = pending.take() {
-            match child.as_ref() {
-                Some(ui) if ui.closing_to_tray => pending = Some(action),
-                Some(ui) => {
-                    ui.send(ParentMessage::Action(action));
-                }
-                None => {
-                    match ChildProcess::spawn(
-                        board.read().expect("board lock").clone(),
-                        action,
-                        poller.feedback(),
-                        allow_startup_cues,
-                    ) {
-                        Ok(ui) => {
-                            child = Some(ui);
-                            allow_startup_cues = false;
-                            sent_status = None;
-                        }
-                        Err(error) => {
-                            eprintln!("Token Ashtray: could not open native board: {error}")
-                        }
+        pending.deliver(|action| match child.as_ref() {
+            Some(ui) if ui.closing_to_tray => false,
+            Some(ui) => ui.send(ParentMessage::Action(action)),
+            None => {
+                match ChildProcess::spawn(
+                    board.read().expect("board lock").clone(),
+                    action,
+                    poller.feedback(),
+                    allow_startup_cues,
+                ) {
+                    Ok(ui) => {
+                        child = Some(ui);
+                        allow_startup_cues = false;
+                        sent_status = None;
+                    }
+                    Err(error) => {
+                        eprintln!("Token Ashtray: could not open native board: {error}")
                     }
                 }
+                true
             }
-        }
+        });
         std::thread::sleep(Duration::from_millis(30));
     }
     if let Some(mut ui) = child {
-        close_board(&mut ui, &mut preferences, &writer, &dirty, updater);
+        close_board(&mut ui, &mut preferences, &writer, &dirty, updater, |_| {});
     }
     // main may start an installer or relaunch next; the last save lands first.
     drop(writer);
@@ -846,6 +914,7 @@ mod board_quit_tests {
         io::{BufRead, BufReader},
         process::{Command, Stdio},
     };
+    use token_ashtray::{platform::instance::Primary, updates::UpdaterConfig};
 
     const BOARD_MODE: &str = "TOKEN_ASHTRAY_TEST_BOARD";
     const READY: &str = "stand-in board ready";
@@ -871,7 +940,7 @@ mod board_quit_tests {
     }
 
     /// Plays the board, only in a copy of this test binary that `start_board`
-    /// started: "quit" answers Shutdown over the board's own connection,
+    /// started. "quit" answers Shutdown, "restart" sends a racing restart,
     /// "hung" never answers and "gone" exits at once.
     #[test]
     fn stand_in_board() {
@@ -880,6 +949,23 @@ mod board_quit_tests {
         };
         println!("\n{READY}");
         match mode.as_str() {
+            "exited_restart" => {
+                let mut output = std::io::stdout().lock();
+                crate::ipc::write_message(
+                    &mut output,
+                    &ChildMessage::SavePreferences(Preferences::default()),
+                )
+                .unwrap();
+                crate::ipc::write_message(
+                    &mut output,
+                    &ChildMessage::ApplyUpdateAndRestart {
+                        request: 1,
+                        preferences: final_save(),
+                    },
+                )
+                .unwrap();
+                std::process::exit(UNACKNOWLEDGED);
+            }
             "gone" => std::process::exit(ACKNOWLEDGED),
             "hung" => loop {
                 std::thread::sleep(Duration::from_secs(60));
@@ -894,9 +980,15 @@ mod board_quit_tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        // As send_closed(true): persist, then Closed, which waits for the ack.
-        board.send(ChildMessage::SavePreferences(final_save()));
-        board.send(ChildMessage::Closed { quit: true });
+        if mode == "restart" {
+            board.send(ChildMessage::SavePreferences(Preferences::default()));
+            board.try_close_for_update(final_save()).unwrap();
+            std::process::exit(ACKNOWLEDGED);
+        } else {
+            // As send_closed(true): persist, then Closed, which waits for the ack.
+            board.send(ChildMessage::SavePreferences(final_save()));
+            board.send(ChildMessage::Closed { quit: true });
+        }
         std::process::exit(if board.close_acknowledged() {
             ACKNOWLEDGED
         } else {
@@ -943,7 +1035,14 @@ mod board_quit_tests {
         let writer = PreferenceWriter::start(store);
         let dirty = AtomicBool::new(false);
         let mut ui = start_board("quit");
-        close_board(&mut ui, &mut preferences, &writer, &dirty, None);
+        assert!(!close_board(
+            &mut ui,
+            &mut preferences,
+            &writer,
+            &dirty,
+            None,
+            |_| {}
+        ));
         // The host joins the writer right after closing the board.
         assert!(writer.finish().is_empty());
         let saved = ConfigStore::load_from(path);
@@ -960,6 +1059,56 @@ mod board_quit_tests {
         );
     }
 
+    #[test]
+    fn tray_quit_preserves_a_racing_update_and_restart_request() {
+        assert_shutdown_honors_restart(start_board("restart"), ACKNOWLEDGED);
+    }
+
+    #[test]
+    fn shutdown_drains_restart_after_the_board_has_exited() {
+        let mut ui = start_board("exited_restart");
+        until("the board exits after flushing its request", || {
+            ui.process.try_wait().unwrap().is_some()
+        });
+        assert_shutdown_honors_restart(ui, UNACKNOWLEDGED);
+    }
+
+    fn assert_shutdown_honors_restart(mut ui: ChildProcess, exit_code: i32) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let store = ConfigStore::load_from(path.clone());
+        let mut preferences = store.preferences().board.clone();
+        let writer = PreferenceWriter::start(store);
+        let dirty = AtomicBool::new(false);
+        let updater = Updater::start(
+            &Primary::unguarded(),
+            UpdaterConfig::inert(),
+            false,
+            Arc::new(|| {}),
+        );
+        assert!(close_board(
+            &mut ui,
+            &mut preferences,
+            &writer,
+            &dirty,
+            Some(&updater),
+            |_| {}
+        ));
+        assert!(writer.finish().is_empty());
+        assert_eq!(
+            ConfigStore::load_from(path).preferences().window,
+            final_save().window
+        );
+        assert!(
+            updater.restart_requested(),
+            "Tray Quit swallowed Update & restart"
+        );
+        assert_eq!(
+            ui.process.try_wait().unwrap().unwrap().code(),
+            Some(exit_code)
+        );
+    }
+
     /// Closes a board that sends nothing; returns how long Quit waited.
     fn quit_without_a_save(mut ui: ChildProcess) -> Duration {
         let dir = tempfile::tempdir().unwrap();
@@ -969,7 +1118,14 @@ mod board_quit_tests {
         let writer = PreferenceWriter::start(store);
         let dirty = AtomicBool::new(false);
         let started = Instant::now();
-        close_board(&mut ui, &mut preferences, &writer, &dirty, None);
+        assert!(!close_board(
+            &mut ui,
+            &mut preferences,
+            &writer,
+            &dirty,
+            None,
+            |_| {}
+        ));
         let elapsed = started.elapsed();
         assert!(
             ui.process.try_wait().unwrap().is_some(),

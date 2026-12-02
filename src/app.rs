@@ -25,8 +25,8 @@ use time::OffsetDateTime;
 
 use crate::{
     config::{
-        BoardPreferences, ColumnLayout, ConfigStore, QuotaDisplayMode, ThemePreference,
-        WindowPreferences,
+        BoardPreferences, ColumnLayout, ConfigStore, Preferences, QuotaDisplayMode,
+        ThemePreference, WindowPreferences,
     },
     ipc::{ChildMessage, UiConnection},
     platform::{
@@ -595,6 +595,13 @@ fn swapped_order(cards: &[ProviderCard], source: &str, target: &str) -> Option<V
     Some(order)
 }
 
+#[derive(PartialEq, Eq)]
+enum BoardClose {
+    Open,
+    Regular,
+    UpdateAndRestart,
+}
+
 pub struct AshtrayApp {
     state: Arc<AppState>,
     poller: Option<Arc<Poller>>,
@@ -619,6 +626,7 @@ pub struct AshtrayApp {
     main_visible: bool,
     about: bool,
     updates_dialog: bool,
+    update_request_error: Option<String>,
     dismissed_update_banner: Option<String>,
     can_self_update: bool,
     message: Option<String>,
@@ -629,7 +637,7 @@ pub struct AshtrayApp {
     work_areas_override: Option<Vec<platform::MonitorRect>>,
     remote: bool,
     received_first_action: bool,
-    closed_message_sent: bool,
+    close: BoardClose,
     refresh_feedback: refresh_feedback::Feedback,
 }
 
@@ -810,6 +818,7 @@ impl AshtrayApp {
             main_visible,
             about: false,
             updates_dialog: false,
+            update_request_error: None,
             dismissed_update_banner: None,
             can_self_update: current_exe_can_self_update(),
             message,
@@ -820,7 +829,7 @@ impl AshtrayApp {
             work_areas_override: None,
             remote: false,
             received_first_action: true,
-            closed_message_sent: false,
+            close: BoardClose::Open,
             refresh_feedback: refresh_feedback::Feedback::default(),
         })
     }
@@ -854,25 +863,36 @@ impl AshtrayApp {
 
     fn trigger_update_check(&mut self) {
         if let Some(connection) = &self.connection {
-            connection.send(ChildMessage::CheckForUpdates);
+            self.update_request_error = connection
+                .try_send(ChildMessage::CheckForUpdates)
+                .err()
+                .map(|error| format!("Could not check for updates: {error}"));
         } else if let Some(updater) = &self.updater {
             updater.check_now();
         }
     }
 
-    fn trigger_apply_update_and_restart(&mut self, ctx: &Context) {
-        // The final save goes first, so it lands before the host quits and
-        // the installer starts.
-        self.persist();
-        if let Some(connection) = &self.connection {
-            // The host quits on the Closed that follows the request.
-            connection.send(ChildMessage::ApplyUpdateAndRestart);
-            connection.send(ChildMessage::Closed { quit: true });
-            self.closed_message_sent = true;
-        } else if let Some(updater) = &self.updater {
-            updater.request_apply_and_restart();
+    fn trigger_apply_update_and_restart(&mut self, ctx: &Context) -> bool {
+        if self.close != BoardClose::Open {
+            return false;
         }
+        if let Some(connection) = &self.connection {
+            if let Err(error) = connection.try_close_for_update(self.current_preferences()) {
+                self.update_request_error = Some(format!("Update & restart: {error}"));
+                self.updates_dialog = true;
+                self.state.request_repaint(ctx);
+                return false;
+            }
+            self.close = BoardClose::UpdateAndRestart;
+        } else {
+            self.persist();
+            if let Some(updater) = &self.updater {
+                updater.request_apply_and_restart();
+            }
+        }
+        self.update_request_error = None;
         ctx.send_viewport_cmd(ViewportCommand::Close);
+        true
     }
 
     pub fn new_remote(
@@ -920,6 +940,7 @@ impl AshtrayApp {
             main_visible: false,
             about: false,
             updates_dialog: false,
+            update_request_error: None,
             dismissed_update_banner: None,
             can_self_update: current_exe_can_self_update(),
             message: None,
@@ -930,18 +951,24 @@ impl AshtrayApp {
             work_areas_override: None,
             remote: true,
             received_first_action: false,
-            closed_message_sent: false,
+            close: BoardClose::Open,
             refresh_feedback: refresh_feedback::Feedback::default(),
         })
     }
 
+    fn current_preferences(&self) -> Preferences {
+        Preferences {
+            board: self
+                .board_preferences
+                .read()
+                .expect("board preferences lock")
+                .clone(),
+            window: self.root.clone(),
+        }
+    }
+
     fn persist(&mut self) {
-        self.config.preferences_mut().board = self
-            .board_preferences
-            .read()
-            .expect("board preferences lock")
-            .clone();
-        self.config.preferences_mut().window = self.root.clone();
+        *self.config.preferences_mut() = self.current_preferences();
         if let Some(sender) = &self.preferences_sender {
             // Stdin EOF marks the host gone while the outgoing queue still accepts
             // messages, so a save queued now would be lost without a report.
@@ -1018,7 +1045,11 @@ impl AshtrayApp {
         };
         if let Some(connection) = &self.connection {
             if let Err(error) = connection.try_send(ChildMessage::Refresh { request }) {
-                self.refresh_feedback.accepted(request, Err(error), now);
+                self.refresh_feedback.accepted(
+                    request,
+                    Err(format!("Refresh not sent: {error}")),
+                    now,
+                );
             }
         } else {
             let result = self
@@ -1128,6 +1159,7 @@ impl AshtrayApp {
                 if !self.remote {
                     self.trigger_update_check();
                 }
+                self.update_request_error = None;
                 self.show_main(ctx);
                 self.updates_dialog = true;
             }
@@ -1143,12 +1175,12 @@ impl AshtrayApp {
     }
 
     pub(crate) fn send_closed(&mut self, quit: bool) {
-        if self.remote && !self.closed_message_sent {
+        if self.remote && self.close == BoardClose::Open {
             self.persist();
             if let Some(connection) = &self.connection {
                 connection.send(ChildMessage::Closed { quit });
             }
-            self.closed_message_sent = true;
+            self.close = BoardClose::Regular;
         }
     }
     fn physical_work_areas(&self) -> Vec<platform::MonitorRect> {
@@ -1238,6 +1270,9 @@ impl AshtrayApp {
 
 impl eframe::App for AshtrayApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.close == BoardClose::UpdateAndRestart {
+            return;
+        }
         self.update_refresh_feedback(ctx);
         if self.preferences_save_pending {
             self.persist();
@@ -1247,7 +1282,7 @@ impl eframe::App for AshtrayApp {
         self.author_video.open_ready(ctx);
         self.handle_action(ctx);
         if self.remote
-            && !self.closed_message_sent
+            && self.close == BoardClose::Open
             && ctx.input(|input| input.viewport().close_requested())
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1383,6 +1418,7 @@ impl eframe::App for AshtrayApp {
             &update_status,
             board_preferences.updates_enabled,
             self.can_self_update,
+            self.update_request_error.as_deref(),
         );
         if let Some(enabled) = dialog_action.updates_enabled {
             self.apply(BoardAction {
@@ -1398,8 +1434,8 @@ impl eframe::App for AshtrayApp {
             self.trigger_update_check();
             self.state.request_repaint(ctx);
         }
-        if apply_update {
-            self.trigger_apply_update_and_restart(ctx);
+        if apply_update && self.trigger_apply_update_and_restart(ctx) {
+            return;
         }
         if let Some(message) = &self.message {
             let mut open = true;
@@ -1802,12 +1838,14 @@ impl Drop for AshtrayApp {
         // Deferred viewport callbacks retain Appearance clones and Context.
         // End the worker explicitly before those callback owners are released.
         self.appearance.stop();
-        self.persist();
-        if self.remote && !self.closed_message_sent {
+        if self.close != BoardClose::UpdateAndRestart {
+            self.persist();
+        }
+        if self.remote && self.close == BoardClose::Open {
             if let Some(connection) = &self.connection {
                 connection.send(ChildMessage::Closed { quit: false });
             }
-            self.closed_message_sent = true;
+            self.close = BoardClose::Regular;
         }
     }
 }
@@ -5418,6 +5456,7 @@ mod quota_display_tests {
 
                 about: false,
                 updates_dialog: false,
+                update_request_error: None,
                 dismissed_update_banner: None,
                 can_self_update: false,
                 message: None,
@@ -5427,7 +5466,7 @@ mod quota_display_tests {
                 work_areas_override: Some(vec![]),
                 remote,
                 received_first_action: true,
-                closed_message_sent: false,
+                close: BoardClose::Open,
                 refresh_feedback: refresh_feedback::Feedback::default(),
             };
             app.apply(BoardAction {
@@ -5573,6 +5612,7 @@ fn standalone_app_with(config: ConfigStore, writer: PreferenceWriter) -> Ashtray
         main_visible: true,
         about: false,
         updates_dialog: false,
+        update_request_error: None,
         dismissed_update_banner: None,
         can_self_update: false,
         message: None,
@@ -5582,7 +5622,7 @@ fn standalone_app_with(config: ConfigStore, writer: PreferenceWriter) -> Ashtray
         work_areas_override: Some(vec![]),
         remote: false,
         received_first_action: true,
-        closed_message_sent: false,
+        close: BoardClose::Open,
         refresh_feedback: refresh_feedback::Feedback::default(),
     }
 }

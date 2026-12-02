@@ -34,6 +34,7 @@ fn app(path: std::path::PathBuf) -> AshtrayApp {
 
         about: false,
         updates_dialog: false,
+        update_request_error: None,
         dismissed_update_banner: None,
         can_self_update: false,
         message: None,
@@ -43,7 +44,7 @@ fn app(path: std::path::PathBuf) -> AshtrayApp {
         work_areas_override: Some(vec![]),
         remote: false,
         received_first_action: true,
-        closed_message_sent: false,
+        close: BoardClose::Open,
         refresh_feedback: refresh_feedback::Feedback::default(),
     }
 }
@@ -898,24 +899,187 @@ fn only_a_settled_resize_replaces_the_saved_and_preferred_size() {
 }
 
 #[test]
-fn update_and_restart_sends_the_final_save_before_the_restart_request_and_close() {
+fn update_check_reports_a_busy_or_lost_tray_and_can_be_retried() {
     let (_dir, mut app, ctx, _sender, messages) = tray_app();
-    app.preferences_sender = Some(app.connection.as_ref().unwrap().sender());
-    let _ = ctx.run(Default::default(), |ctx| {
-        app.trigger_apply_update_and_restart(ctx)
-    });
-    let sent: Vec<_> = messages.try_iter().collect();
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [
-                ChildMessage::SavePreferences(_),
-                ChildMessage::ApplyUpdateAndRestart,
-                ChildMessage::Closed { quit: true },
-            ]
-        ),
-        "the host must receive the final save before it can start quitting: {sent:?}"
+    app.main_visible = true;
+    app.updates_dialog = true;
+    let outgoing = app.connection.as_ref().unwrap().sender();
+    for request in 0..64 {
+        outgoing
+            .try_send(ChildMessage::Refresh { request })
+            .unwrap();
+    }
+    app.trigger_update_check();
+    assert_eq!(
+        app.update_request_error.as_deref(),
+        Some("Could not check for updates: tray connection is busy")
     );
-    assert!(app.closed_message_sent);
-    assert_eq!(app.message, None);
+    let mut render = || {
+        ctx.run(Default::default(), |ctx| {
+            eframe::App::update(&mut app, ctx, &mut eframe::Frame::_new_kittest());
+        })
+    };
+    let _ = render();
+    let output = render();
+    assert!(output.shapes.iter().any(|shape| {
+        matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "Could not check for updates: tray connection is busy")
+    }));
+    assert_eq!(messages.try_iter().count(), 64);
+    app.trigger_update_check();
+    assert!(matches!(
+        messages.try_recv(),
+        Ok(ChildMessage::CheckForUpdates)
+    ));
+    assert_eq!(app.update_request_error, None);
+    drop(messages);
+    app.trigger_update_check();
+    assert_eq!(
+        app.update_request_error.as_deref(),
+        Some("Could not check for updates: tray connection lost")
+    );
+}
+
+#[test]
+fn tray_update_check_opens_the_board_dialog_without_requesting_another_check() {
+    let (_dir, mut app, ctx, sender, messages) = tray_app();
+    sender.send(TrayAction::CheckForUpdates).unwrap();
+    let _ = ctx.run(Default::default(), |ctx| app.handle_action(ctx));
+    assert!(app.main_visible);
+    assert!(app.updates_dialog);
+    assert!(messages.try_recv().is_err());
+}
+
+#[test]
+fn update_and_restart_uses_one_queue_slot_for_final_preferences_and_quit() {
+    let (_dir, mut app, ctx, _sender, messages) = tray_app();
+    let outgoing = app.connection.as_ref().unwrap().sender();
+    app.preferences_sender = Some(outgoing.clone());
+    app.root.width = 812.0;
+    app.board_preferences.write().unwrap().refresh_secs = 900;
+    for request in 0..64 {
+        outgoing
+            .try_send(ChildMessage::Refresh { request })
+            .unwrap();
+    }
+    let _ = ctx.run(Default::default(), |ctx| {
+        assert!(!app.trigger_apply_update_and_restart(ctx));
+    });
+    assert!(matches!(
+        messages.try_recv(),
+        Ok(ChildMessage::Refresh { .. })
+    ));
+    let _ = ctx.run(Default::default(), |ctx| {
+        assert!(!app.trigger_apply_update_and_restart(ctx));
+    });
+    let sent: Vec<_> = messages.try_iter().skip(63).collect();
+    let [ChildMessage::ApplyUpdateAndRestart { preferences, .. }] = sent.as_slice() else {
+        panic!("the one slot must carry the restart request and final save: {sent:?}");
+    };
+    assert_eq!(preferences.window.width, 812.0);
+    assert_eq!(preferences.board.refresh_secs, 900);
+
+    let confirmation = app
+        .connection
+        .as_ref()
+        .unwrap()
+        .restart_acknowledgment_for_test();
+    let host = std::thread::spawn(move || {
+        let ChildMessage::ApplyUpdateAndRestart { request, .. } =
+            messages.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected a fresh restart request");
+        };
+        confirmation.store(request, std::sync::atomic::Ordering::Release);
+        messages
+    });
+    let output = ctx.run(Default::default(), |ctx| {
+        assert!(app.trigger_apply_update_and_restart(ctx));
+    });
+    let messages = host.join().unwrap();
+    assert!(app.close == BoardClose::UpdateAndRestart);
+    assert!(
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::Close)
+    );
+    assert_eq!(app.update_request_error, None);
+    drop(app);
+    assert!(
+        messages.try_recv().is_err(),
+        "restart already carried the final save"
+    );
+}
+
+#[test]
+fn update_and_restart_keeps_the_board_open_when_the_tray_is_busy_or_lost() {
+    let (_dir, mut app, ctx, _sender, messages) = tray_app();
+    let outgoing = app.connection.as_ref().unwrap().sender();
+    app.preferences_sender = Some(outgoing.clone());
+    app.main_visible = true;
+    for request in 0..64 {
+        outgoing
+            .try_send(ChildMessage::Refresh { request })
+            .unwrap();
+    }
+    for reason in ["tray connection is busy", "tray connection lost"] {
+        let output = ctx.run(Default::default(), |ctx| {
+            app.trigger_apply_update_and_restart(ctx);
+        });
+        assert!(app.close == BoardClose::Open, "the tray is {reason}");
+        assert!(app.main_visible);
+        assert!(
+            !output.viewport_output[&ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
+        assert_eq!(
+            app.update_request_error,
+            Some(format!("Update & restart: {reason}"))
+        );
+        assert!(app.updates_dialog);
+        if reason == "tray connection is busy" {
+            assert_eq!(messages.try_iter().count(), 64);
+            app.connection
+                .as_ref()
+                .unwrap()
+                .mark_disconnected_for_test();
+        }
+    }
+    assert!(
+        messages.try_recv().is_err(),
+        "stdin EOF precludes queued restart messages"
+    );
+}
+
+#[test]
+fn previous_close_to_tray_acknowledgment_cannot_confirm_update_and_restart() {
+    let (_dir, mut app, ctx, sender, messages) = tray_app();
+    let connection = app.connection.as_ref().unwrap();
+    connection.send(ChildMessage::Closed { quit: false });
+    assert!(matches!(
+        messages.try_recv(),
+        Ok(ChildMessage::Closed { quit: false })
+    ));
+    assert!(connection.close_acknowledged());
+    sender.send(TrayAction::OpenBoard).unwrap();
+    let _ = ctx.run(Default::default(), |ctx| app.handle_action(ctx));
+    assert!(app.main_visible);
+    let output = ctx.run(Default::default(), |ctx| {
+        assert!(!app.trigger_apply_update_and_restart(ctx));
+    });
+    assert!(matches!(
+        messages.try_recv(),
+        Ok(ChildMessage::ApplyUpdateAndRestart { .. })
+    ));
+    assert!(app.close == BoardClose::Open);
+    assert!(app.main_visible);
+    assert!(
+        !output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::Close)
+    );
+    assert_eq!(
+        app.update_request_error.as_deref(),
+        Some("Update & restart: the tray did not confirm the request")
+    );
 }

@@ -1,5 +1,5 @@
 //! Private inherited pipes carry normalized views and controls, never credentials.
-use crate::platform::TrayAction;
+use crate::{config::Preferences, platform::TrayAction};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -29,6 +29,9 @@ pub enum ParentMessage {
     Action(TrayAction),
     Shutdown,
     CloseAcknowledged,
+    UpdateRestartAcknowledged {
+        request: u64,
+    },
     UpdateStatus(UpdateStatus),
     /// The host could not write the preferences the child sent.
     PreferencesSaveFailed(String),
@@ -36,11 +39,18 @@ pub enum ParentMessage {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "data")]
 pub enum ChildMessage {
-    Refresh { request: u64 },
-    SavePreferences(crate::config::Preferences),
+    Refresh {
+        request: u64,
+    },
+    SavePreferences(Preferences),
     CheckForUpdates,
-    ApplyUpdateAndRestart,
-    Closed { quit: bool },
+    ApplyUpdateAndRestart {
+        request: u64,
+        preferences: Preferences,
+    },
+    Closed {
+        quit: bool,
+    },
 }
 
 type Wake = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
@@ -64,6 +74,8 @@ pub struct UiConnection {
     outgoing: mpsc::SyncSender<ChildMessage>,
     disconnected: Arc<AtomicBool>,
     close_acknowledged: Arc<AtomicBool>,
+    next_restart_request: AtomicU64,
+    restart_acknowledged: Arc<AtomicU64>,
     wake: Wake,
 }
 impl UiConnection {
@@ -84,6 +96,8 @@ impl UiConnection {
                 outgoing,
                 disconnected: Arc::new(AtomicBool::new(false)),
                 close_acknowledged: Arc::new(AtomicBool::new(true)),
+                next_restart_request: AtomicU64::new(1),
+                restart_acknowledged: Arc::new(AtomicU64::new(0)),
                 wake: Arc::new(Mutex::new(None)),
             },
             sender,
@@ -95,6 +109,11 @@ impl UiConnection {
     #[cfg(test)]
     pub(crate) fn mark_disconnected_for_test(&self) {
         self.disconnected.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restart_acknowledgment_for_test(&self) -> Arc<AtomicU64> {
+        self.restart_acknowledged.clone()
     }
 
     pub fn from_stdio() -> Self {
@@ -113,6 +132,8 @@ impl UiConnection {
         let disconnected = Arc::new(AtomicBool::new(false));
         let close_acknowledged = Arc::new(AtomicBool::new(false));
         let input_ack = close_acknowledged.clone();
+        let restart_acknowledged = Arc::new(AtomicU64::new(0));
+        let input_restart_ack = restart_acknowledged.clone();
         let wake: Wake = Arc::new(Mutex::new(None));
         let input_board = board.clone();
         let input_disconnected = disconnected.clone();
@@ -149,6 +170,9 @@ impl UiConnection {
                     ParentMessage::CloseAcknowledged => {
                         input_ack.store(true, Ordering::Release);
                     }
+                    ParentMessage::UpdateRestartAcknowledged { request } => {
+                        input_restart_ack.store(request, Ordering::Release);
+                    }
                     ParentMessage::UpdateStatus(status) => {
                         *input_update_status.write().expect("update status lock") = status;
                     }
@@ -184,6 +208,8 @@ impl UiConnection {
             outgoing,
             disconnected,
             close_acknowledged,
+            next_restart_request: AtomicU64::new(1),
+            restart_acknowledged,
             wake,
         }
     }
@@ -200,35 +226,45 @@ impl UiConnection {
     pub fn refresh_reply(&self) -> Option<(u64, Result<u64, String>)> {
         self.replies.try_recv().ok()
     }
-    pub fn try_send(&self, message: ChildMessage) -> Result<(), String> {
+    pub fn try_send(&self, message: ChildMessage) -> Result<(), &'static str> {
         if self.disconnected() {
-            return Err("Refresh unavailable: tray connection lost".into());
+            return Err("tray connection lost");
         }
         self.outgoing
             .try_send(message)
             .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => "Refresh not sent: tray connection is busy".into(),
-                mpsc::TrySendError::Disconnected(_) => {
-                    "Refresh not sent: tray connection lost".into()
-                }
+                mpsc::TrySendError::Full(_) => "tray connection is busy",
+                mpsc::TrySendError::Disconnected(_) => "tray connection lost",
             })
     }
+
+    pub fn try_close_for_update(&self, preferences: Preferences) -> Result<(), &'static str> {
+        let request = self.next_restart_request.fetch_add(1, Ordering::Relaxed);
+        self.try_send(ChildMessage::ApplyUpdateAndRestart {
+            request,
+            preferences,
+        })?;
+        self.wait_for_acknowledgment(|| {
+            self.restart_acknowledged.load(Ordering::Acquire) == request
+        })
+        .then_some(())
+        .ok_or("the tray did not confirm the request")
+    }
+
     pub fn send(&self, message: ChildMessage) {
         let closing = matches!(message, ChildMessage::Closed { .. });
-        if self.outgoing.try_send(message).is_err() {
-            return;
+        if self.outgoing.try_send(message).is_ok() && closing {
+            self.wait_for_acknowledgment(|| self.close_acknowledged.load(Ordering::Acquire));
         }
-        if closing {
-            // Wait for the parent's decision, not just a flushed stdout buffer.
-            // This prevents process exit racing the parent's message reader.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-            while !self.close_acknowledged.load(Ordering::Acquire)
-                && !self.disconnected()
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+    }
+
+    fn wait_for_acknowledgment(&self, acknowledged: impl Fn() -> bool) -> bool {
+        // A flushed stdout buffer can still race the parent's message reader.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !acknowledged() && !self.disconnected() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        acknowledged()
     }
     pub fn disconnected(&self) -> bool {
         self.disconnected.load(Ordering::Acquire)
@@ -310,6 +346,8 @@ pub struct ChildProcess {
     pub closing_to_tray: bool,
     outgoing: mpsc::SyncSender<ParentMessage>,
     incoming: mpsc::Receiver<ChildMessage>,
+    pending_close_acknowledgment: Option<ParentMessage>,
+    restart_accepted: bool,
 }
 impl ChildProcess {
     pub fn spawn(
@@ -380,6 +418,8 @@ impl ChildProcess {
             closing_to_tray: false,
             outgoing,
             incoming,
+            pending_close_acknowledgment: None,
+            restart_accepted: false,
         }
     }
     pub fn send(&self, message: ParentMessage) -> bool {
@@ -388,28 +428,72 @@ impl ChildProcess {
     pub fn receive(&self) -> Option<ChildMessage> {
         self.incoming.try_recv().ok()
     }
+
+    pub fn acknowledge_close(&mut self) {
+        self.send_close_acknowledgment(ParentMessage::CloseAcknowledged);
+    }
+
+    fn send_close_acknowledgment(&mut self, message: ParentMessage) {
+        self.pending_close_acknowledgment = match self.outgoing.try_send(message) {
+            Err(mpsc::TrySendError::Full(message)) => Some(message),
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => None,
+        };
+    }
+
+    pub fn retry_close_acknowledgment(&mut self) {
+        if let Some(message) = self.pending_close_acknowledgment.take() {
+            self.send_close_acknowledgment(message);
+        }
+    }
+
+    pub fn acknowledge_restart(&mut self, request: u64) {
+        self.restart_accepted = true;
+        self.send_close_acknowledgment(ParentMessage::UpdateRestartAcknowledged { request });
+    }
+
+    pub fn restart_accepted(&self) -> bool {
+        self.restart_accepted
+    }
+
     /// Asks the board to quit and waits up to three seconds for it to exit.
-    /// Meanwhile it acknowledges the board's close, so the board does not
-    /// wait out its own timeout, and returns the last preferences the board
-    /// saved on the way out for the host to write (#21).
-    pub fn stop(&mut self) -> Option<crate::config::Preferences> {
-        self.send(ParentMessage::Shutdown);
+    /// Commits a racing restart before acknowledging it, or returns the
+    /// final save from a plain Quit for the host to write (#21). The pipe
+    /// reader may still deliver buffered messages after the process exits.
+    pub fn stop(&mut self, mut accept_restart: impl FnMut(Preferences)) -> Option<Preferences> {
+        if !self.restart_accepted && self.process.try_wait().ok().flatten().is_none() {
+            self.send(ParentMessage::Shutdown);
+        }
         let mut last_save = None;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
+            self.retry_close_acknowledgment();
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             let poll = left.min(std::time::Duration::from_millis(20));
             match self.incoming.recv_timeout(poll) {
-                Ok(ChildMessage::SavePreferences(next)) => last_save = Some(next),
-                Ok(ChildMessage::Closed { .. }) => {
-                    self.send(ParentMessage::CloseAcknowledged);
+                Ok(ChildMessage::SavePreferences(next)) if !self.restart_accepted => {
+                    last_save = Some(next);
+                }
+                Ok(ChildMessage::ApplyUpdateAndRestart {
+                    request,
+                    preferences,
+                }) if !self.restart_accepted => {
+                    // This is the terminal save even if tray Quit started the drain.
+                    last_save = None;
+                    accept_restart(preferences);
+                    self.acknowledge_restart(request);
+                }
+                Ok(ChildMessage::Closed { quit }) if !self.restart_accepted => {
+                    self.closing_to_tray = !quit;
+                    self.acknowledge_close();
                 }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
                 // The board's output has ended; only its exit is left to see.
-                Err(mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(poll),
-            }
-            if self.process.try_wait().ok().flatten().is_some() {
-                return last_save;
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if self.process.try_wait().ok().flatten().is_some() {
+                        return last_save;
+                    }
+                    std::thread::sleep(poll);
+                }
             }
             if left.is_zero() {
                 break;
@@ -422,7 +506,7 @@ impl ChildProcess {
 }
 impl Drop for ChildProcess {
     fn drop(&mut self) {
-        self.stop();
+        self.stop(|_| {});
     }
 }
 
@@ -458,23 +542,71 @@ mod tests {
             };
             assert_eq!(received, status);
         }
-        for message in [
-            ChildMessage::CheckForUpdates,
-            ChildMessage::ApplyUpdateAndRestart,
-        ] {
-            let wire = serde_json::to_string(&message).unwrap();
-            let decoded: ChildMessage = serde_json::from_str(&wire).unwrap();
-            assert_eq!(
-                std::mem::discriminant(&decoded),
-                std::mem::discriminant(&message)
-            );
-        }
+        let wire = serde_json::to_string(&ChildMessage::CheckForUpdates).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<ChildMessage>(&wire).unwrap(),
+            ChildMessage::CheckForUpdates
+        ));
         let tray_wire =
             serde_json::to_string(&ParentMessage::Action(TrayAction::CheckForUpdates)).unwrap();
         assert!(matches!(
             serde_json::from_str::<ParentMessage>(&tray_wire).unwrap(),
             ParentMessage::Action(TrayAction::CheckForUpdates)
         ));
+    }
+
+    #[test]
+    fn update_and_restart_carries_final_preferences_over_the_wire() {
+        let mut preferences = Preferences::default();
+        preferences.board.refresh_secs = 900;
+        preferences.window.width = 812.0;
+        let wire = serde_json::to_string(&ChildMessage::ApplyUpdateAndRestart {
+            request: 7,
+            preferences: preferences.clone(),
+        })
+        .unwrap();
+        let ChildMessage::ApplyUpdateAndRestart {
+            request,
+            preferences: received,
+        } = serde_json::from_str(&wire).unwrap()
+        else {
+            panic!("expected a restart request");
+        };
+        assert_eq!(request, 7);
+        assert_eq!(received.board, preferences.board);
+        assert_eq!(received.window, preferences.window);
+        let ack =
+            serde_json::to_string(&ParentMessage::UpdateRestartAcknowledged { request }).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<ParentMessage>(&ack).unwrap(),
+            ParentMessage::UpdateRestartAcknowledged { request: 7 }
+        ));
+    }
+
+    #[test]
+    fn late_restart_confirmation_does_not_confirm_a_new_attempt() {
+        let (connection, _, messages) = UiConnection::for_test();
+        let confirmation = connection.restart_acknowledgment_for_test();
+        assert_eq!(
+            connection.try_close_for_update(Preferences::default()),
+            Err("the tray did not confirm the request")
+        );
+        let ChildMessage::ApplyUpdateAndRestart {
+            request: previous, ..
+        } = messages.try_recv().unwrap()
+        else {
+            panic!("expected the first restart request");
+        };
+        confirmation.store(previous, Ordering::Release);
+        assert_eq!(
+            connection.try_close_for_update(Preferences::default()),
+            Err("the tray did not confirm the request")
+        );
+        let ChildMessage::ApplyUpdateAndRestart { request, .. } = messages.try_recv().unwrap()
+        else {
+            panic!("expected a new restart request");
+        };
+        assert_ne!(request, previous);
     }
 
     use super::*;

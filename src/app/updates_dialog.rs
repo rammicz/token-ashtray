@@ -97,6 +97,7 @@ pub(super) fn show(
     status: &UpdateStatus,
     updates_enabled: bool,
     can_self_update: bool,
+    request_error: Option<&str>,
 ) -> DialogAction {
     let mut action = DialogAction::default();
     let state = Id::new(("updates-dialog-open", ctx.viewport_id()));
@@ -147,6 +148,13 @@ pub(super) fn show(
                     ui.add_space(6.0);
                     ui.label(concat!("Installed version: ", env!("CARGO_PKG_VERSION")));
                     ui.add_space(8.0);
+                    if let Some(error) = request_error {
+                        let label = ui.colored_label(ui.visuals().error_fg_color, error);
+                        ui.ctx().accesskit_node_builder(label.id, |node| {
+                            node.set_live(egui::accesskit::Live::Polite);
+                        });
+                        ui.add_space(8.0);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         if checking && !crate::platform::reduced_motion_requested() {
                             ui.spinner();

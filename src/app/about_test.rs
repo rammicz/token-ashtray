@@ -78,6 +78,7 @@ pub(super) fn app(path: std::path::PathBuf, sender: SyncSender<ChildMessage>) ->
 
         about: false,
         updates_dialog: false,
+        update_request_error: None,
         dismissed_update_banner: None,
         can_self_update: false,
         message: None,
@@ -87,7 +88,7 @@ pub(super) fn app(path: std::path::PathBuf, sender: SyncSender<ChildMessage>) ->
         work_areas_override: Some(vec![]),
         remote: true,
         received_first_action: true,
-        closed_message_sent: false,
+        close: BoardClose::Open,
         refresh_feedback: refresh_feedback::Feedback::default(),
     }
 }
