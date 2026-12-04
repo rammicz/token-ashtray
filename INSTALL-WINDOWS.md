@@ -140,7 +140,7 @@ opens the board with an explanation.
 ## Provider sign-in and updates
 
 Setup does not sign into providers. Follow the provider's reconnect message in
-its own CLI or editor. Cursor/Grok Bot use Cursor desktop sign-in; Copilot checks
+its own CLI or editor. Copilot checks
 existing environment credentials before editor/CLI files and a read-only GitHub
 CLI (`gh`) `hosts.yml` fallback. A tray-launched app inherits the environment of
 its launcher, which may differ from a terminal. Antigravity requires CLI 1.1.11+

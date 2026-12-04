@@ -5,7 +5,7 @@
 All your limits. One tray.
 
 A single-binary desktop app that shows how much of each AI subscription you have
-left — Claude, Cursor, Codex, Grok, Copilot, Kimi and friends — as a tray icon
+left — Claude, Codex, Grok, Copilot, Kimi and friends — as a tray icon
 with one persistent board window that you can pin above other applications.
 
 ## Download and install
@@ -39,8 +39,6 @@ provider logins, with different sources for different services:
 
 - **Claude, Codex, Grok and Kimi:** their first-party CLI login files. Follow the
   provider's reconnect instruction if a login is missing or expired.
-- **Cursor and Grok Bot:** Cursor desktop sign-in, read from its local SQLite
-  storage without writing to the database. Grok Bot shares the Cursor account.
 - **GitHub Copilot:** an already configured `GITHUB_COPILOT_GITHUB_TOKEN`,
   `COPILOT_GITHUB_TOKEN`, `GITHUB_COPILOT_API_TOKEN`, or `GITHUB_TOKEN`
   environment value (in that order), existing CLI/editor `apps.json` /

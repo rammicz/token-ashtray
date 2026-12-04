@@ -252,9 +252,8 @@ fn cards() -> Vec<ProviderCard> {
         "Codex",
         "Claude",
         "Copilot",
-        "Cursor",
         "Grok",
-        "Grok Bot",
+        "Vibe",
         "Kimi",
     ]
     .iter()
@@ -418,9 +417,9 @@ fn menu_wheel_reaches_real_hit_targets_without_scrolling_board() {
                 .action
                 .hidden
                 .as_ref()
-                .is_some_and(|hidden| hidden.contains("provider-7"))
+                .is_some_and(|hidden| hidden.contains("provider-6"))
         );
-        assert!(harness.prefs.hidden.contains("provider-7"));
+        assert!(harness.prefs.hidden.contains("provider-6"));
 
         let mut top = harness.wheel(menu_point, 600.0);
         for _ in 0..7 {
@@ -482,7 +481,7 @@ fn keyboard_traversal_reveals_and_toggles_first_and_last_settings() {
                 .action
                 .hidden
                 .as_ref()
-                .is_some_and(|hidden| hidden.contains("provider-7"))
+                .is_some_and(|hidden| hidden.contains("provider-6"))
         );
 
         let mut returned = false;
@@ -583,9 +582,9 @@ fn resize_and_scale_keep_long_named_settings_reachable_and_preserve_preferences(
                 .action
                 .hidden
                 .as_ref()
-                .is_some_and(|hidden| hidden.contains("provider-7"))
+                .is_some_and(|hidden| hidden.contains("provider-6"))
         );
-        assert!(harness.prefs.hidden.contains("provider-7"));
+        assert!(harness.prefs.hidden.contains("provider-6"));
 
         let mut top = harness.wheel(menu_point, 600.0);
         for _ in 0..12 {
@@ -625,7 +624,7 @@ fn resize_and_scale_keep_long_named_settings_reachable_and_preserve_preferences(
             saved.preferences().board.quota_display_mode,
             before.quota_display_mode
         );
-        assert!(saved.preferences().board.hidden.contains("provider-7"));
+        assert!(saved.preferences().board.hidden.contains("provider-6"));
         assert!(saved.preferences().board.hidden.contains("provider-2"));
         assert!(saved.preferences().window.compact);
     }

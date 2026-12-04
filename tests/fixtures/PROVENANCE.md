@@ -9,7 +9,7 @@ redacts unapproved strings where noted for each fixture.
 
 - claude.json: HTTP 200 GET https://api.anthropic.com/api/oauth/usage ; Authorization Bearer; anthropic-beta oauth-2025-04-20; User-Agent token-ashtray/0.0.0. Source credential ~/.claude/.credentials.json claudeAiOauth.accessToken, read-only.
 - codex.json: HTTP 200 GET https://chatgpt.com/backend-api/wham/usage ; Authorization Bearer; ChatGPT-Account-Id; same User-Agent. Source ~/.codex/auth.json tokens.access_token and tokens.account_id, read-only.
-- No Kimi/Cursor/Copilot fixture: expected local credentials absent.
+- No Kimi/Copilot fixture: expected local credentials absent.
 
 Parser relevant shape remains authentic. Redacted strings are literal <redacted>, not genuine provider values. These fixtures prove usage meter parsing, not optional metadata labels that sanitizer removed.
 
@@ -44,7 +44,7 @@ pools, free product limits, legacy Bot billing and per-seat sharing. These publi
 docs are policy evidence, not current API captures or a new field schema. None of
 the tracked Grok fixtures contains Bot attribution, independent free Chat limits
 or verified cross-provider account/seat/workspace/pool identity. The inline
-`GrokBot` spelling test and Cursor/Bot quota/reset tests use synthetic inputs;
+`GrokBot` spelling test uses synthetic inputs;
 they do not establish a captured upstream enum or dedicated/shared entitlement.
 No provider account request was made for this cross-check.
 
@@ -67,23 +67,6 @@ credential or account identifier. The scrubbed file's SHA-256 is
 `ccb2ea92cbf5ec7f00ad275a58175495137614d8badb4abbe9abab84d127a17c`.
 It proves only the observed CLI 1.4.4 nested shape and two 100% weekly buckets,
 not parser support or behavior for other values, windows, accounts or versions.
-
-Grok Bot `grok-bot-sand.json`: synthetic values in the structure observed on
-2026-11-25 from one owner-authorized, read-only
-`DashboardService/GetSandUsageStatus` call. The call went through the adapter's
-own fetch path with the existing Cursor desktop sign-in, and no token refresh.
-Only key names, nesting and value types were recorded. Every value is synthetic:
-strings are placeholders, URLs use `example.invalid`, and the usage percentage
-and reset time were chosen for the test. The exact format of the
-`nextResetTimestampUtc` string was not captured. See DATA-SOURCES §5.
-
-Cursor `cursor-usage.json`: synthetic values in the structure observed on
-2026-11-26 from one owner-authorized, read-only Cursor poll through the
-adapter's own fetch path (`GetCurrentPeriodUsage` plus `GetPlanInfo`, stored
-under `_plan_info`), using the existing Cursor desktop sign-in. Only key names,
-nesting and value types were recorded. Every value is synthetic, including the
-plan, Auto and API percentages, the 13-digit millisecond cycle timestamps and
-the model names. See DATA-SOURCES §4.
 
 Mistral Vibe `vibe-account.json`: synthetic values in the `account/read`
 `AccountView` structure observed on 2026-11-26 from one owner-authorized,

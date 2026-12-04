@@ -13,8 +13,7 @@ none of this has to be rediscovered. When a provider breaks, start here.
 
 Sign in using the service that owns the login; Token Ashtray has no login form
 or API-key setup. Claude uses `claude` then `/login`, Codex uses `codex login`,
-Grok uses its CLI sign-in, and Kimi uses `kimi login`. Cursor and Grok Bot share
-Cursor desktop sign-in and read its SQLite storage without modifying it.
+Grok uses its CLI sign-in, and Kimi uses `kimi login`.
 Copilot uses `copilot login`, an editor sign-in, or a read-only `gh auth login`
 `hosts.yml` fallback (never reading OS keyrings); already-set
 `GITHUB_COPILOT_GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`,
@@ -65,8 +64,7 @@ update requests are sent only when automatic updates are enabled under
 manual updates via the install guides remain available anytime.
 
 Live Linux account evidence exists for Claude, Codex, Grok and Mistral Vibe; Antigravity has
-historical Linux/native Windows samples. Cursor and Grok Bot have one read-only
-native Windows web comparison on a single account ([§5](#5-grok-bot-via-cursor)).
+historical Linux/native Windows samples.
 Copilot still needs live-account validation for release claims, and Kimi's captured-account
 evidence remains deferred. Parser/fixture tests are not live account evidence.
 
@@ -228,151 +226,24 @@ Notes:
 
 ---
 
-## 4. Cursor
+## 4. Cursor — removed (2026-12-04)
 
-| | |
-|---|---|
-| Credentials | SQLite database `Cursor/User/globalStorage/state.vscdb` |
-| Query | `SELECT value FROM ItemTable WHERE key = 'cursorAuth/accessToken'` |
-| Written by | Cursor desktop, signed in |
-| Auth | `Authorization: Bearer <token>`, `Accept: application/json` |
-| Refresh writes file | **No — never write to this database.** Cursor is usually running and holds it open. |
-| User-facing page | `https://cursor.com/dashboard/usage` |
-
-Search order for the database (first hit wins):
-
-```
-%APPDATA%\Cursor\User\globalStorage\state.vscdb                        Windows
-%LOCALAPPDATA%\Cursor\User\globalStorage\state.vscdb                   Windows, alt
-~/Library/Application Support/Cursor/User/globalStorage/state.vscdb    macOS
-~/.config/Cursor/User/globalStorage/state.vscdb                        Linux
-```
-
-Endpoints:
-
-```
-POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage
-POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo
-POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus
-POST https://api2.cursor.sh/aiserver.v1.SandBoxService/GetSandUsageStatus
-GET  https://api2.cursor.sh/auth/usage
-POST https://cursor.com/api/dashboard/get-current-period-usage
-GET  https://cursor.com/api/usage-summary
-```
-
-Notes:
-
-- `api2.cursor.sh/aiserver.v1.*` and `cursor.com/api/dashboard/get-current-period-usage`
-  expect `POST` with a JSON body (`{}` where no arguments are needed);
-  `cursor.com/api/usage-summary` and `api2.cursor.sh/auth/usage` use `GET`.
-- The `cursor.com/api/*` pair and the `api2` pair overlap. Prefer `api2`; fall
-  back through `POST cursor.com/api/dashboard/get-current-period-usage`,
-  `GET cursor.com/api/usage-summary`, and `GET api2.cursor.sh/auth/usage` on
-  unrecognised HTTP 200 shapes or non-auth/non-429 errors (such as `404`, `405`,
-  `5xx`, invalid JSON, or transport errors). HTTP `401` (`Reconnect`) and `429`
-  (`Retry-After`) remain terminal on both primary and fallback routes.
-- The value read from SQLite may come back as `TEXT` or as `BLOB`. Handle both;
-  decode bytes as UTF-8 lossily.
-- Two `GetSandUsageStatus` routes exist under different services. Version skew —
-  try `DashboardService` first, fall back to `SandBoxService`.
-
-**Usage response structure (live, 2026-11-26).** One owner-authorized,
-read-only poll through the adapter's own fetch path made two requests:
-`GetCurrentPeriodUsage` and `GetPlanInfo`. The plan-info answer is stored under
-`_plan_info`. Only key names, nesting and value types were recorded; no values
-were captured. The account was on Cursor's Free plan.
-
-| Key | Type | Use |
-|---|---|---|
-| `planUsage.totalPercentUsed` | number (float), 0–100 | "Reported plan usage" meter |
-| `planUsage.autoPercentUsed` | number (int), 0–100 | "Auto usage" meter |
-| `planUsage.apiPercentUsed` | number (int), 0–100 | "API usage" meter |
-| `billingCycleEnd` | string, 13-digit epoch milliseconds | reset for all three meters |
-| `billingCycleStart` | string, 13-digit epoch milliseconds | not read |
-| `planUsage.totalSpend`, `bonusSpend` | number (int) | not read |
-| `planUsage.remainingBonus` / `bonusTooltip` | bool / string | not read |
-| `spendLimitUsage` `{individualLimit, overallLimit, overallRemaining}` | number (int) | not read |
-| `spendLimitUsage` `{limitType}` / `{pooledLimit, pooledRemaining}` | string / numeric string | not read |
-| `autoBucketModels[]` | array of strings | not read |
-| `displayMessage`, `autoModelSelectedDisplayMessage`, `namedModelSelectedDisplayMessage` | string | not read |
-| `displayThreshold` | number (int) | not read |
-| `_plan_info.planInfo.planName` | string | card plan label |
-| `_plan_info.planInfo.billingCycleEnd` | string, 13-digit epoch milliseconds | fallback reset when primary payload has none |
-| `_plan_info.planInfo.price` | string | not read |
-| `_plan_info.nextUpgrade` `{description, includedAmountCents, includedUsagePeriod, name, price, tier}` | string / number (int) | not read |
-
-Each of the three meters appears only when its percentage is present and
-within 0–100, so a missing or unreadable value never becomes 0%. Flat responses
-without a `planUsage` object also accept top-level `totalPercentUsed`,
-`autoPercentUsed`, and `apiPercentUsed` (never duplicating when `planUsage` is
-an object). Reset resolution checks `billingCycleEnd`, `billingCycleEndMs`,
-`planUsage.billingCycleEnd`, `individualUsage.plan.billingCycleEnd`, and
-`_plan_info.planInfo.billingCycleEnd` (leaving reset unknown when all are
-absent), and also supplies missing resets on legacy `quota_meter` /
-`numRequests` meters. This response had no `includedSpend`/`limit` pair, so the
-"Included credit budget" meter does not appear for it. The plan label reads
-`_plan_info.planInfo.planName` first and keeps the older `_plan_info.planName`
-keys as fallbacks. The synthetic fixture `tests/fixtures/cursor-usage.json`
-mirrors this structure.
+Cursor support was removed because the account is no longer used. The
+adapter read Cursor desktop's `state.vscdb` SQLite login read-only and polled
+`api2.cursor.sh` dashboard routes; see git history before 2026-12-04 for the
+full endpoint and response notes if it ever comes back.
 
 ---
 
-## 5. Grok Bot (via Cursor)
+## 5. Grok Bot — removed (2026-12-04)
 
-The current adapter reads Cursor's `GetSandUsageStatus` using Cursor desktop
-credentials, without a separate Bot login. Its reported quota and reset appear
-on a separate card with neutral labels.
+The separate Grok Bot card, which read Cursor's `GetSandUsageStatus` with
+Cursor desktop credentials, was removed. Grok Bot usage now counts against the
+Grok shared pool and is reported by Grok's credits response as a `GrokBot`
+product contribution, shown on the Grok card as "Grok Bot" next to Grok Build
+([§3](#3-grok)).
 
-**Legacy Bot allowance (live, 2026-11-25).** An owner-authorized, read-only
-comparison on one SuperGrok account with linked X Premium+ and Cursor
-"Free (with X Premium+)" showed that the legacy Grok Bot has its own weekly
-allowance, separate from the SuperGrok weekly pool. grok.com showed a separate
-"Weekly Grok Bot limit", Cursor's Spending view described it as "Separate from
-existing Grok usage", and both showed the same weekly renewal time. That
-renewal time differed from the SuperGrok pool's. This account was not on The X
-Subscription shared pool, which Cursor offered as an upgrade. Same-seat X
-Subscription pooling therefore remains unverified live.
-
-One authenticated `DashboardService/GetSandUsageStatus` call through the
-adapter's own fetch path returned this structure. Only key names and value
-types were recorded; no values were captured:
-
-| Key | Type | Use |
-|---|---|---|
-| `usagePercent` | number (float) | Bot meter, used percent on a 0–100 scale; a value below 1 is a small percentage, not a fraction |
-| `nextResetTimestampUtc` | string, date-time | Bot meter reset |
-| `currentPeriodStart` | string, date-time | not read |
-| `billingBrand`, `cursorPlanName`, `grokPlanLabel`, `includedUsageSuperGrokPlan` | string | not read |
-| `hasAvailableUsage`, `hasNonZeroIncludedLimit` | bool | not read |
-| `onDemandSettings` `{dashboardUrl, eligible, visible}` | object | not read |
-| `unifiedPlanMigration` `{href}`, `upgradeOption` `{reason}` | object | not read |
-| `upgradeRecommendation`, `upgradeRecommendations[]` `{cta{label, url{url}}, kind, supportingText}` | object, array | not read |
-
-The exact string format of `nextResetTimestampUtc` was not captured. The parser
-reads `nextResetTimestampUtc` and snake_case `next_reset_timestamp_utc` as RFC
-3339 and, because the keys name UTC, reads a date-time without an offset as UTC.
-`resetTime`, `resetAt` and `resets_at` remain fallbacks and still need an
-offset. The parser also accepts snake_case `usage_percent` on the same 0–100
-scale as `usagePercent`, and unwraps nested JSON-object envelopes
-(`usageStatus`, `sandUsageStatus`, `status`, `config`) while ignoring scalar
-fields such as `"status": "ok"`. When `usesPooledEnterpriseAllowance` or
-`includedLimitZero` (or their snake_case equivalents) is `true` on the root or
-unwrapped object, meters are omitted (without triggering a redundant
-`SandBoxService` fallback). The synthetic fixture
-`tests/fixtures/grok-bot-sand.json` mirrors this structure.
-
-The [Bot FAQ](https://docs.x.ai/grok-bot/faq) distinguishes legacy Cursor billing
-from The X Subscription. A legacy SuperGrok link does not merge the Grok.com and
-Bot pools. [X Subscription Bot policy](https://docs.x.ai/x-subscription/grok-bot)
-describes Premium/Super/Ultra participation and the switch to Grok's usage view.
-[Its usage policy](https://docs.x.ai/x-subscription/usage-limits) defines a weekly
-pool per paid seat; separate seats and Cursor third-party/Additional Usage remain
-separate. The response above has no field that identifies a seat or pool across
-providers. The adapter does not deduplicate Grok, Bot or Cursor by plan name, matching
-percentages or shared credentials, nor infer missing product limits. If a credit
-response explicitly reports a `GrokBot` contribution, the adapter can format it as
-Grok Bot; that spelling support is synthetic and does not create a contribution
-when absent.
+### Shared reset and percentage parsing
 
 The parser accepts the following reset timestamp forms:
 
@@ -382,12 +253,10 @@ The parser accepts the following reset timestamp forms:
 | bare number, `< 1e12` | `1770000000` | epoch seconds |
 | bare number, `>= 1e12` | `1770000000000` | epoch milliseconds |
 | string | `"2026-02-01T00:00:00Z"` | ISO 8601 |
-| string without offset (Bot `nextResetTimestampUtc` / `next_reset_timestamp_utc` only) | `"2026-02-01T00:00:00"`, `"2026-02-01 00:00:00"` | UTC |
 | `null` / `""` | | no reset known — render the meter without a reset line |
 
 Same normalisation applies to percentages: accept a number, a numeric string, and
-a `0.0–1.0` fraction as well as `0–100` (except `usagePercent` / `usage_percent`,
-which are always `0–100`); anything unparseable is a missing meter,
+a `0.0–1.0` fraction as well as `0–100`; anything unparseable is a missing meter,
 not a zero. **A missing value must never render as 0%** — that would invent a
 known quota value.
 
@@ -810,10 +679,6 @@ were unavailable here, so their live endpoint behavior remains unverified.
   when neither exists it also discovers the current CLI's `KIMI_SHARE_DIR` or
   `~/.kimi` directory. Refresh follows the first-party
   [OAuth implementation](https://github.com/MoonshotAI/kimi-cli/blob/main/src/kimi_cli/auth/oauth.py).
-- Cursor SQLite is opened read-only with escaped file URIs and accepts TEXT or
-  BLOB credential values. `totalPercentUsed` is an explicit 0–100 percentage,
-  separate from spend/limit amounts. A 429 retains its backoff through fallback
-  endpoints instead of triggering another request.
 - Copilot environment priority and recursive apps/hosts discovery remain as
   documented. Quota snapshots interpret percent remaining and unlimited
   separately; zero-entitlement windows do not manufacture limits.

@@ -4,7 +4,6 @@ mod claude;
 mod codex;
 mod copilot;
 pub mod credentials;
-mod cursor;
 mod grok;
 mod kimi;
 mod vibe;
@@ -106,8 +105,6 @@ pub fn all() -> Vec<Arc<dyn Provider>> {
         Arc::new(antigravity::Antigravity),
         Arc::new(claude::Claude),
         Arc::new(codex::Codex),
-        Arc::new(cursor::Cursor),
-        Arc::new(cursor::GrokBot),
         Arc::new(grok::Grok),
         Arc::new(copilot::Copilot),
         Arc::new(kimi::Kimi),
@@ -150,19 +147,6 @@ mod credential_path_tests {
             local_app_data: Some(PathBuf::from("/fixture/local")),
             roaming_app_data: Some(PathBuf::from("/fixture/roaming")),
         };
-        let cursor = cursor::candidate_paths(&bases);
-        assert_eq!(
-            cursor,
-            [
-                PathBuf::from("/fixture/roaming/Cursor/User/globalStorage/state.vscdb"),
-                PathBuf::from("/fixture/local/Cursor/User/globalStorage/state.vscdb"),
-                PathBuf::from(
-                    "/fixture/home/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
-                ),
-                PathBuf::from("/fixture/xdg/Cursor/User/globalStorage/state.vscdb"),
-            ]
-        );
-
         let copilot = copilot::candidate_directories_from(&bases);
         assert_eq!(
             copilot,
@@ -195,15 +179,6 @@ mod credential_path_tests {
             local_app_data: None,
             roaming_app_data: None,
         };
-        assert_eq!(
-            cursor::candidate_paths(&home_only),
-            [
-                PathBuf::from(
-                    "/fixture/home/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
-                ),
-                PathBuf::from("/fixture/home/.config/Cursor/User/globalStorage/state.vscdb"),
-            ]
-        );
         assert_eq!(copilot::candidate_directories_from(&home_only).len(), 3);
         assert_eq!(
             copilot::gh_hosts_candidates_from(&home_only, None),
