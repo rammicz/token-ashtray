@@ -63,7 +63,7 @@ fn fixture_rect(value: &serde_json::Value) -> egui::Rect {
     )
 }
 #[test]
-fn responsive_reference_board_has_two_equal_cards_and_weekly_meter_cells() {
+fn responsive_reference_board_has_two_equal_cards_with_full_width_meters() {
 
         let ctx = Context::default();
         configure_visuals(&ctx);
@@ -82,14 +82,13 @@ fn responsive_reference_board_has_two_equal_cards_and_weekly_meter_cells() {
             "1000-point board needs two cards in its first row: {geometry}"
         );
         let meters = cards[0]["meters"].as_array().unwrap();
-        let a = fixture_rect(&meters[0]["rect"]);
-        let b = fixture_rect(&meters[1]["rect"]);
-        assert_eq!(
-            a.top(),
-            b.top(),
-            "Antigravity weekly windows must be side by side: {geometry}"
+        let compact = fixture_rect(&meters[0]["rect"]);
+        let main = fixture_rect(&meters[1]["rect"]);
+        assert!(
+            main.bottom() <= compact.top() && compact.height() < main.height(),
+            "the tightest Antigravity window leads, the other is a compact row: {geometry}"
         );
-        assert!((a.width() - b.width()).abs() < 0.1 && a.right() < b.left());
+        assert!((compact.width() - main.width()).abs() < 0.1);
         let single = fixture_rect(&cards[1]["meters"][0]["rect"]);
         assert!(
             (single.width() - (outer[1].width() - 24.0)).abs() < 0.1,
@@ -156,25 +155,26 @@ fn responsive_cells_keep_order_bounds_and_every_title_detail_glyph() {
                     .iter()
                     .map(|m| fixture_rect(&m["rect"]))
                     .collect();
+                let main = card.tightest_meter_index().unwrap();
+                let mut order: Vec<_> = (0..rects.len()).filter(|index| *index != main).collect();
+                order.insert(0, main);
+                assert!(
+                    order
+                        .windows(2)
+                        .all(|pair| rects[pair[0]].bottom() <= rects[pair[1]].top()),
+                    "tightest window first, then reported order"
+                );
                 for (index, (meter, rect)) in card.meters.iter().zip(&rects).enumerate() {
                     assert!(outer.contains_rect(*rect), "meter remains in its card");
                     for previous in &rects[..index] {
                         assert!(!previous.intersects(*rect), "meter cells must not overlap");
-                    }
-                    if index > 0 {
-                        let previous = rects[index - 1];
-                        assert!(
-                            rect.top() >= previous.bottom()
-                                || (rect.top() == previous.top() && rect.left() > previous.right()),
-                            "row-major meter order"
-                        );
                     }
                     let mut visible = vec![meter.label.clone()];
                     if let Some(reset) = meter.resets_at {
                         visible.push(reset_label(reset));
                     }
                     let cue = quota_status(meter, card.status);
-                    if !cue.is_empty() {
+                    if !cue.is_empty() && (index == main || card.status != Status::Stale) {
                         visible.push(cue.to_owned());
                     }
                     for expected in visible {
@@ -227,12 +227,6 @@ fn responsive_cells_keep_order_bounds_and_every_title_detail_glyph() {
                         .expect("complete meter accessibility identity");
                     assert!(accessibility_text(node).contains(&quota_detail(meter, card.status)));
                     assert!(node.supports_action(egui::accesskit::Action::Click));
-                }
-                if width == 360.0 && rects.len() > 1 {
-                    assert!(
-                        rects[1].top() >= rects[0].bottom(),
-                        "narrow cards wrap their meters"
-                    );
                 }
             }
         }

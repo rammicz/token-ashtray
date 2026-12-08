@@ -59,7 +59,7 @@ fn meter_overlay_has_one_centered_value_and_contrast_through_the_fill_boundary()
                     let layout = quota_row_layout(ui, &meter, Status::Live, 320.0);
                     let rect = egui::Rect::from_min_size(
                         egui::pos2(20.0, 20.0),
-                        egui::vec2(320.0, layout.height(layout.header_height)),
+                        egui::vec2(320.0, layout.height()),
                     );
                     draw_quota_meter(
                         ui,
@@ -68,7 +68,6 @@ fn meter_overlay_has_one_centered_value_and_contrast_through_the_fill_boundary()
                         "",
                         Id::new("presentation-meter"),
                         rect,
-                        0,
                         QuotaDisplayMode::Used,
                     );
                 });
@@ -233,7 +232,7 @@ fn frozen_countdown_shares_title_row_and_missing_reset_reserves_nothing() {
             let output = ctx.run(accessibility_input(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let layout = quota_row_layout(ui, &meter, Status::Live, width);
-                    height.set(layout.height(layout.header_height));
+                    height.set(layout.height());
                     if missing {
                         assert!(layout.countdown.job.text.is_empty());
                         assert_eq!(
@@ -251,7 +250,6 @@ fn frozen_countdown_shares_title_row_and_missing_reset_reserves_nothing() {
                             egui::pos2(20.0, 20.0),
                             egui::vec2(width, height.get()),
                         ),
-                        0,
                         QuotaDisplayMode::Remaining,
                     );
                 });
@@ -351,12 +349,7 @@ fn presentation_board_keep_status_freshness_attribution_and_modes() {
                     && !visible.contains("Quota Used")
                     && !visible.contains("Quota Remaining")
             );
-            assert_eq!(
-                visible.lines().filter(|s| *s == "Used").count(),
-                2,
-                "only the two shared-attribution products retain a standalone Used label"
-            );
-            assert!(!visible.lines().any(|s| s == "Remaining"));
+            assert!(!visible.lines().any(|s| s == "Used" || s == "Remaining"));
             if mode == QuotaDisplayMode::Used {
                 assert_eq!(
                     visible.lines().filter(|s| *s == "100%").count(),
@@ -450,11 +443,11 @@ fn grok_credit_response_keeps_product_attribution_used_in_both_modes() {
                 let visible = text(&output);
                 assert!(visible.contains("Shared quota used"));
                 assert!(visible.contains("Grok Build") && visible.contains("Grok Chat"));
-                assert_eq!(visible.lines().filter(|line| *line == "Used").count(), 3);
+                assert!(!visible.lines().any(|line| line == "Used"));
                 let bars: Vec<_> = shapes(&output)
                     .into_iter()
                     .filter_map(|shape| match shape {
-                        egui::Shape::Rect(rect) if rect.rect.height() == 3.0 => Some(rect),
+                        egui::Shape::Rect(rect) if rect.rect.height() == COMPACT_TRACK_HEIGHT => Some(rect),
                         _ => None,
                     })
                     .collect();
@@ -481,7 +474,7 @@ fn meter_value_and_label_round_ties_on_the_used_share_in_both_modes() {
                 let layout = quota_row_layout(ui, &meter, Status::Live, 320.0);
                 let rect = egui::Rect::from_min_size(
                     egui::pos2(20.0, 20.0),
-                    egui::vec2(320.0, layout.height(layout.header_height)),
+                    egui::vec2(320.0, layout.height()),
                 );
                 draw_quota_meter(
                     ui,
@@ -490,7 +483,6 @@ fn meter_value_and_label_round_ties_on_the_used_share_in_both_modes() {
                     "",
                     Id::new("rounding-meter"),
                     rect,
-                    0,
                     mode,
                 );
             });
@@ -631,7 +623,7 @@ fn used_view_never_shows_remaining_in_meter_label_or_accesskit_and_antigravity_f
             let l1 = quota_row_layout(ui, &legacy_cached, Status::Live, 280.0);
             let r1 = egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
-                egui::vec2(280.0, l1.height(l1.header_height)),
+                egui::vec2(280.0, l1.height()),
             );
             draw_quota_meter(
                 ui,
@@ -640,7 +632,6 @@ fn used_view_never_shows_remaining_in_meter_label_or_accesskit_and_antigravity_f
                 "",
                 Id::new("legacy"),
                 r1,
-                0,
                 QuotaDisplayMode::Used,
             );
 
@@ -648,7 +639,7 @@ fn used_view_never_shows_remaining_in_meter_label_or_accesskit_and_antigravity_f
             concise_rows = l2.label.rows.len();
             let r2 = egui::Rect::from_min_size(
                 egui::pos2(0.0, 100.0),
-                egui::vec2(280.0, l2.height(l2.header_height)),
+                egui::vec2(280.0, l2.height()),
             );
             draw_quota_meter(
                 ui,
@@ -657,7 +648,6 @@ fn used_view_never_shows_remaining_in_meter_label_or_accesskit_and_antigravity_f
                 "",
                 Id::new("concise"),
                 r2,
-                0,
                 QuotaDisplayMode::Used,
             );
         });
@@ -724,7 +714,7 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                     let l1 = quota_row_layout(ui, &legacy_cached, Status::Live, 280.0);
                     let r1 = egui::Rect::from_min_size(
                         egui::pos2(0.0, 0.0),
-                        egui::vec2(280.0, l1.height(l1.header_height)),
+                        egui::vec2(280.0, l1.height()),
                     );
                     legacy_rect.set(r1);
                     draw_quota_meter(
@@ -734,7 +724,6 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                         "https://example.invalid/usage/antigravity",
                         Id::new("legacy"),
                         r1,
-                        0,
                         mode,
                     );
 
@@ -742,7 +731,7 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                     gemini_layout.set((l2.label.rows.len(), l2.inline_countdown));
                     let r2 = egui::Rect::from_min_size(
                         egui::pos2(0.0, 100.0),
-                        egui::vec2(280.0, l2.height(l2.header_height)),
+                        egui::vec2(280.0, l2.height()),
                     );
                     draw_quota_meter(
                         ui,
@@ -751,7 +740,6 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                         "",
                         Id::new("gemini-5h"),
                         r2,
-                        0,
                         mode,
                     );
 
@@ -759,7 +747,7 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                     claude_gpt_layout.set((l3.label.rows.len(), l3.inline_countdown));
                     let r3 = egui::Rect::from_min_size(
                         egui::pos2(0.0, 180.0),
-                        egui::vec2(280.0, l3.height(l3.header_height)),
+                        egui::vec2(280.0, l3.height()),
                     );
                     draw_quota_meter(
                         ui,
@@ -768,14 +756,13 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                         "",
                         Id::new("claude-gpt-5h"),
                         r3,
-                        0,
                         mode,
                     );
 
                     let l4 = quota_row_layout(ui, &all_filler, Status::Live, 280.0);
                     let r4 = egui::Rect::from_min_size(
                         egui::pos2(0.0, 260.0),
-                        egui::vec2(280.0, l4.height(l4.header_height)),
+                        egui::vec2(280.0, l4.height()),
                     );
                     draw_quota_meter(
                         ui,
@@ -784,7 +771,6 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                         "",
                         Id::new("all-filler"),
                         r4,
-                        0,
                         mode,
                     );
                 });
@@ -861,5 +847,89 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
                 "Used-mode tooltip must not contain Remaining: {hover_text}"
             );
         }
+    }
+}
+
+#[test]
+fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
+    let _clock = frozen_quota_clock();
+    for mode in [QuotaDisplayMode::Used, QuotaDisplayMode::Remaining] {
+        let ctx = Context::default();
+        configure_visuals(&ctx);
+        ctx.enable_accesskit();
+        let mut provider = card(0.0);
+        provider.meters = [("5h", 10.0), ("Weekly", 60.0), ("Claude / GPT · 5h", 30.0)]
+            .map(|(label, used_percent)| Meter {
+                label: label.into(),
+                used_percent,
+                resets_at: Some(quota_now() + time::Duration::hours(2)),
+            })
+            .into();
+        let mut input = accessibility_input();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(360.0, 950.0),
+        ));
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_board(
+                    ui,
+                    "Token Ashtray",
+                    &[provider.clone()],
+                    &BoardPreferences {
+                        quota_display_mode: mode,
+                        ..Default::default()
+                    },
+                    false,
+                    &mut false,
+                    &mut false,
+                );
+            });
+        });
+        let all = shapes(&output);
+        let outline = palette(&ctx).outline;
+        let tracks = |height: f32| -> Vec<egui::Rect> {
+            all.iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.fill == outline && r.rect.height() == height => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let find = |expected: &str| {
+            all.iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == expected && !is_value_outline(t) =>
+                    {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {expected}"))
+        };
+        let main = tracks(QUOTA_TRACK_HEIGHT);
+        assert_eq!(main.len(), 1, "only the tightest window is full size");
+        assert!(main[0].contains_rect(find(&mode.percent_label(60.0))));
+        let compact = tracks(COMPACT_TRACK_HEIGHT);
+        assert_eq!(compact.len(), 2);
+        for (track, (label, used)) in
+            compact
+                .iter()
+                .zip([("5h", 10.0), ("Claude / GPT · 5h", 30.0)])
+        {
+            let (label, value) = (find(label), find(&mode.percent_label(used)));
+            assert_eq!(label.top(), value.top(), "value shares the label line");
+            assert!(
+                (value.center().x - track.center().x).abs() < 0.01,
+                "value is centered"
+            );
+            assert!(label.right() < value.left() && value.bottom() < track.top());
+        }
+        // Equal shares keep the provider's first window as the main meter.
+        provider.meters.iter_mut().for_each(|m| m.used_percent = 0.0);
+        assert_eq!(provider.tightest_meter().unwrap().label, "5h");
     }
 }

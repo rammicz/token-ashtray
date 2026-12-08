@@ -176,7 +176,7 @@ height = 1180.0
                 assert abs(outer[0]['width']-outer[1]['width'])<=1 and outer[0]['top']==outer[1]['top']
                 assert outer[2]['top']>=max(outer[0]['bottom'],outer[1]['bottom'])
                 a,b=[next(m['rect'] for m in visible if m['label']==label) for label in labels[:2]]
-                assert abs(a[1]-b[1])<=1 and abs(a[2]-b[2])<=1 and a[0]+a[2]<b[0]
+                assert abs(a[0]-b[0])<=1 and abs(a[2]-b[2])<=1 and b[1]+b[3]<=a[1] and a[3]<b[3],'tightest window first, then a compact row'
             (work/f'{prefix}{name}-{width}.json').write_text(json.dumps(report,indent=2))
             target=next(m for m in visible if m['label']==labels[0]);x,y,w,h=target['rect']
             before=link_count()

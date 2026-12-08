@@ -2891,7 +2891,7 @@ fn draw_card(
                 "Reported quota windows"
             });
         }
-        draw_quota_grid(ui, card, status, prefs.quota_display_mode);
+        draw_quotas(ui, card, status, prefs.quota_display_mode);
     } else {
         ui.label(
             egui::RichText::new("No quota windows reported")
@@ -2904,49 +2904,127 @@ fn draw_card(
     }
 }
 
-fn draw_quota_grid(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: QuotaDisplayMode) {
+/// One full-size meter for the tightest window, then a compact row per other
+/// window in reported order.
+fn draw_quotas(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: QuotaDisplayMode) {
+    let Some(main) = card.tightest_meter_index() else {
+        return;
+    };
+    let id = |index: usize| Id::new(("meter-gauge", &card.id, index));
+    let meter = &card.meters[main];
     let width = ui.available_width();
-    let gap = 12.0;
-    // Keep ordinary window names/details readable, then wrap whole cells.
-    let columns = (((width + gap) / (210.0 + gap)).floor() as usize)
-        .max(1)
-        .min(card.meters.len());
-    let cell_width = ((width - gap * (columns - 1) as f32) / columns as f32).max(1.0);
-    for (row_index, row) in card.meters.chunks(columns).enumerate() {
-        let layouts: Vec<_> = row
-            .iter()
-            .map(|meter| quota_row_layout(ui, meter, status, cell_width))
-            .collect();
-        let header_height = layouts
-            .iter()
-            .map(|layout| layout.header_height)
-            .fold(0.0, f32::max);
-        let height = layouts
-            .iter()
-            .map(|layout| layout.height(header_height))
-            .fold(0.0, f32::max);
-        let (row_rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-        for (column, (meter, layout)) in row.iter().zip(layouts).enumerate() {
-            let index = row_index * columns + column;
-            let rect = egui::Rect::from_min_size(
-                row_rect.min + egui::vec2(column as f32 * (cell_width + gap), 0.0),
-                egui::vec2(cell_width, height),
-            );
-            draw_quota_meter_layout(
-                ui,
-                meter,
-                status,
-                &card.link,
-                Id::new(("meter-gauge", &card.id, index)),
-                rect,
-                index,
-                mode,
-                layout,
-                header_height,
-            );
+    let layout = quota_row_layout(ui, meter, status, width);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, layout.height()), egui::Sense::hover());
+    draw_quota_meter_layout(ui, meter, status, &card.link, id(main), rect, mode, layout);
+    ui.add_space(4.0);
+    for (index, meter) in card.meters.iter().enumerate() {
+        if index == main {
+            continue;
         }
-        ui.add_space(4.0);
+        let label = display_meter_label(&meter.label);
+        let row = CompactRow {
+            label: &label,
+            value: &mode.percent_label(meter.used_percent),
+            trailing: &meter.resets_at.map(reset_label).unwrap_or_default(),
+            // The card pill and main meter already show that the card is stale.
+            cue: if status == Status::Stale {
+                ""
+            } else {
+                quota_status(meter, status)
+            },
+            percent: mode.percent(meter.used_percent),
+            color: meter_color(
+                100.0 - meter.used_percent,
+                status,
+                COMPACT_ACCENT,
+                ui.visuals().dark_mode,
+            ),
+        };
+        let rect = draw_compact_row(ui, &row);
+        quota_interaction(
+            ui,
+            rect,
+            id(index),
+            &card.link,
+            &label,
+            meter.used_percent,
+            mode,
+            &quota_detail(meter, status),
+        );
     }
+}
+
+const COMPACT_ACCENT: usize = 1;
+const COMPACT_TRACK_HEIGHT: f32 = 3.0;
+struct CompactRow<'a> {
+    label: &'a str,
+    value: &'a str,
+    trailing: &'a str,
+    cue: &'a str,
+    percent: f32,
+    color: egui::Color32,
+}
+
+/// Label, centered value and trailing text share one line above a thin track.
+/// A long label first pushes the value right, then wraps.
+fn draw_compact_row(ui: &mut egui::Ui, row: &CompactRow) -> egui::Rect {
+    const GAP: f32 = 8.0;
+    let colors = palette(ui.ctx());
+    let font = egui::FontId::proportional(12.0);
+    let width = ui.available_width();
+    let painter = ui.painter();
+    let value = painter.layout_no_wrap(row.value.into(), font.clone(), colors.text);
+    let trailing = painter.layout_no_wrap(row.trailing.into(), font.clone(), colors.secondary);
+    let trailing_space = if row.trailing.is_empty() {
+        0.0
+    } else {
+        trailing.size().x + GAP
+    };
+    let value_limit = width - trailing_space - value.size().x;
+    let label = painter.layout(
+        row.label.into(),
+        font.clone(),
+        colors.text,
+        (value_limit - GAP).max(1.0),
+    );
+    let cue = painter.layout(row.cue.into(), font, colors.secondary, width.max(1.0));
+    let value_x = ((width - value.size().x) / 2.0)
+        .max(label.size().x + GAP)
+        .min(value_limit);
+    let track_top = label.size().y.max(value.size().y) + 3.0;
+    let height = track_top
+        + COMPACT_TRACK_HEIGHT
+        + if row.cue.is_empty() {
+            0.0
+        } else {
+            2.0 + cue.size().y
+        };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.galley(rect.min, label, colors.text);
+    painter.galley(rect.min + egui::vec2(value_x, 0.0), value, colors.text);
+    if !row.trailing.is_empty() {
+        let x = width - trailing.size().x;
+        painter.galley(rect.min + egui::vec2(x, 0.0), trailing, colors.secondary);
+    }
+    let track = egui::Rect::from_min_size(
+        rect.min + egui::vec2(0.0, track_top),
+        egui::vec2(width, COMPACT_TRACK_HEIGHT),
+    );
+    painter.rect_filled(track, 1.5, colors.outline);
+    if row.percent > 0.0 {
+        let fill = egui::vec2(
+            width * row.percent.clamp(0.0, 100.0) / 100.0,
+            COMPACT_TRACK_HEIGHT,
+        );
+        painter.rect_filled(egui::Rect::from_min_size(track.min, fill), 0.0, row.color);
+    }
+    if !row.cue.is_empty() {
+        let pos = egui::pos2(rect.left(), track.bottom() + 2.0);
+        painter.galley(pos, cue, colors.secondary);
+    }
+    rect
 }
 
 fn quota_detail(meter: &token_ashtray::model::Meter, status: Status) -> String {
@@ -2983,8 +3061,8 @@ struct QuotaRowLayout {
     inline_countdown: bool,
 }
 impl QuotaRowLayout {
-    fn height(&self, header_height: f32) -> f32 {
-        header_height
+    fn height(&self) -> f32 {
+        self.header_height
             + 4.0
             + QUOTA_TRACK_HEIGHT
             + if self.status.job.text.is_empty() {
@@ -3069,52 +3147,22 @@ fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) 
         .wrap(),
     );
     for (index, product) in card.usage_breakdown.iter().enumerate() {
-        let width = ui.available_width();
-        let label = ui.painter().layout(
-            product.label.clone(),
-            egui::FontId::proportional(12.0),
-            palette(ui.ctx()).text,
-            (width - 64.0).max(1.0),
-        );
-        let height = label.size().y.max(28.0) + 10.0;
-        let (row, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-        ui.painter().galley(row.min, label, palette(ui.ctx()).text);
         let value = QuotaDisplayMode::Used.percent_label(product.used_percent);
-        ui.painter().text(
-            egui::pos2(row.right(), row.top()),
-            egui::Align2::RIGHT_TOP,
-            &value,
-            egui::FontId::proportional(12.0),
-            palette(ui.ctx()).text,
-        );
-        ui.painter().text(
-            egui::pos2(row.right(), row.top() + 15.0),
-            egui::Align2::RIGHT_TOP,
-            "Used",
-            egui::FontId::proportional(10.0),
-            palette(ui.ctx()).secondary,
-        );
-        let track = egui::Rect::from_min_size(
-            egui::pos2(row.left(), row.bottom() - 3.0),
-            egui::vec2(width, 3.0),
-        );
-        ui.painter()
-            .rect_filled(track, 1.5, palette(ui.ctx()).outline);
-        let used = egui::Rect::from_min_size(
-            track.min,
-            egui::vec2(width * product.used_percent.clamp(0.0, 100.0) / 100.0, 3.0),
-        );
-        if used.width() > 0.0 {
-            ui.painter().rect_filled(
-                used,
-                0.0,
-                if status == Status::Live {
+        let row = draw_compact_row(
+            ui,
+            &CompactRow {
+                label: &product.label,
+                value: &value,
+                trailing: "",
+                cue: "",
+                percent: product.used_percent,
+                color: if status == Status::Live {
                     palette(ui.ctx()).blue
                 } else {
                     palette(ui.ctx()).secondary.gamma_multiply(0.5)
                 },
-            );
-        }
+            },
+        );
         let response = ui.interact(
             row,
             Id::new(("usage-breakdown", &card.id, index)),
@@ -3160,7 +3208,6 @@ fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) 
 }
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 fn draw_quota_meter(
     ui: &mut egui::Ui,
     meter: &token_ashtray::model::Meter,
@@ -3168,23 +3215,10 @@ fn draw_quota_meter(
     link: &str,
     id: Id,
     rect: egui::Rect,
-    accent_index: usize,
     mode: QuotaDisplayMode,
 ) {
     let layout = quota_row_layout(ui, meter, status, rect.width());
-    let header_height = layout.header_height;
-    draw_quota_meter_layout(
-        ui,
-        meter,
-        status,
-        link,
-        id,
-        rect,
-        accent_index,
-        mode,
-        layout,
-        header_height,
-    );
+    draw_quota_meter_layout(ui, meter, status, link, id, rect, mode, layout);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3195,24 +3229,12 @@ fn draw_quota_meter_layout(
     link: &str,
     id: Id,
     rect: egui::Rect,
-    accent_index: usize,
     mode: QuotaDisplayMode,
     layout: QuotaRowLayout,
-    header_height: f32,
 ) {
-    let response = ui.interact(
-        rect,
-        id,
-        if link.is_empty() {
-            egui::Sense::focusable_noninteractive()
-        } else {
-            egui::Sense::click()
-        },
-    );
     let remaining = (100.0 - meter.used_percent).clamp(0.0, 100.0);
     let displayed = mode.percent(meter.used_percent);
     let value_label = mode.percent_label(meter.used_percent);
-    let detail_text = quota_detail(meter, status);
     let display_label = layout.label.job.text.clone();
     let label_height = layout.label.size().y;
     ui.painter()
@@ -3228,7 +3250,7 @@ fn draw_quota_meter_layout(
             .galley(pos, layout.countdown, palette(ui.ctx()).secondary);
     }
     let track = egui::Rect::from_min_size(
-        rect.min + egui::vec2(0.0, header_height + 4.0),
+        rect.min + egui::vec2(0.0, layout.header_height + 4.0),
         egui::vec2(rect.width(), QUOTA_TRACK_HEIGHT),
     );
     ui.painter()
@@ -3240,7 +3262,7 @@ fn draw_quota_meter_layout(
                 egui::vec2(track.width() * displayed / 100.0, track.height()),
             ),
             0.0,
-            meter_color(remaining, status, accent_index, ui.visuals().dark_mode),
+            meter_color(remaining, status, 0, ui.visuals().dark_mode),
         );
     }
     paint_meter_value(ui.painter(), track, &value_label);
@@ -3251,7 +3273,40 @@ fn draw_quota_meter_layout(
             palette(ui.ctx()).secondary,
         );
     }
+    quota_interaction(
+        ui,
+        rect,
+        id,
+        link,
+        &display_label,
+        meter.used_percent,
+        mode,
+        &quota_detail(meter, status),
+    );
+}
 
+/// Usage link, tooltip, accessible value and focus outline of one allowance.
+#[allow(clippy::too_many_arguments)]
+fn quota_interaction(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    id: Id,
+    link: &str,
+    display_label: &str,
+    used_percent: f32,
+    mode: QuotaDisplayMode,
+    detail_text: &str,
+) {
+    let value_label = mode.percent_label(used_percent);
+    let response = ui.interact(
+        rect,
+        id,
+        if link.is_empty() {
+            egui::Sense::focusable_noninteractive()
+        } else {
+            egui::Sense::click()
+        },
+    );
     if !link.is_empty() {
         if response.clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(link));
@@ -3287,7 +3342,7 @@ fn draw_quota_meter_layout(
                 }
             ),
         );
-        info.value = Some(f64::from(displayed));
+        info.value = Some(f64::from(mode.percent(used_percent)));
         info
     });
     ui.ctx().accesskit_node_builder(id, |node| {
@@ -5089,7 +5144,6 @@ mod quota_display_tests {
                                 "",
                                 id,
                                 egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(320.0, 200.0)),
-                                0,
                                 mode,
                             );
                         });
@@ -5326,7 +5380,11 @@ mod quota_display_tests {
                     let bars: Vec<_> = shapes(&output)
                         .into_iter()
                         .filter_map(|shape| match shape {
-                            egui::Shape::Rect(rect) if rect.rect.height() == 3.0 => Some(rect),
+                            egui::Shape::Rect(rect)
+                                if rect.rect.height() == COMPACT_TRACK_HEIGHT =>
+                            {
+                                Some(rect)
+                            }
                             _ => None,
                         })
                         .collect();

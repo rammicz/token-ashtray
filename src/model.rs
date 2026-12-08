@@ -56,11 +56,18 @@ impl ProviderCard {
         }
     }
 
-    /// The tightest known window: the meter with the highest used share.
+    /// Index of the tightest known window: the meter with the highest used
+    /// share. The first reported meter wins a tie.
+    pub fn tightest_meter_index(&self) -> Option<usize> {
+        (0..self.meters.len()).rev().max_by(|&a, &b| {
+            self.meters[a]
+                .used_percent
+                .total_cmp(&self.meters[b].used_percent)
+        })
+    }
+
     pub fn tightest_meter(&self) -> Option<&Meter> {
-        self.meters
-            .iter()
-            .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))
+        self.tightest_meter_index().map(|index| &self.meters[index])
     }
 
     /// The used share of the tightest known window, exactly as its meter shows it.

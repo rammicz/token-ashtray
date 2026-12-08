@@ -180,7 +180,7 @@ fn appearance_real_board_shapes_have_readable_light_dark_cards_meters_and_focus(
                         }
                     })
                     .collect::<Vec<_>>();
-                for label in ["Weekly", "Used", "CLI"] {
+                for label in ["Weekly", "CLI"] {
                     let shape = text
                         .iter()
                         .find(|shape| shape.galley.job.text == label)

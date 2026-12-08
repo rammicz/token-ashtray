@@ -28,12 +28,20 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
 
 ## Applied rules
 
-- Each independent quota window has its complete 14-point wrapping name and,
+- A card has one full-size meter: the tightest window, the same one the tray
+  uses. The first reported window wins a tie. Every other window is a compact
+  row below it, in reported order.
+- A compact row puts the 12-point name, the centered percentage and the
+  countdown on one line above a 3-point track. A long name first pushes the
+  percentage right, then wraps. Compact rows follow the display preference and
+  keep the severity colors and cues, link, tooltip and accessible value. A
+  stale card shows its stale cue only on the full-size meter.
+- The full-size meter has its complete 14-point wrapping name and,
   when known, a right-aligned 12-point duration-only countdown on that title
   row (for example `6d 23h`). The title reserves the countdown's width and
   wraps without clipping. Extremely narrow budgets can move the countdown
   onto another line. A missing reset leaves no countdown or reserved slot.
-- Every uninterrupted 20-point track represents 0–100%. Its one 12-point
+- Its uninterrupted 20-point track represents 0–100%. Its one 12-point
   selected percentage is centered horizontally and vertically on the bar.
   Fixed endpoint/midpoint labels and ticks and the separate scale/value row
   are absent. Fill begins at zero and remains proportional, with no
@@ -64,13 +72,12 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
   message. Reset-only and numeric-scale rows reserve no space. Status messages
   such as Allowance exhausted or Stale cached quota remain below the track;
   freshness remains a wrapping Last updated line when an age is available.
-  Equal-width quota cells share their row's measured header height so their
-  tracks align, and the narrow-width wrapping and equal provider cards remain.
+  Every meter fills the card width; equal provider cards remain.
 - Unavailable providers retain their error/reconnect reason; absent readings
   do not become 0%.
 - Product attribution is a separate Shared quota used section, explicitly
-  describing one shared allowance. Full product names wrap, every value is Used,
-  and products have no independent reset or quota. Attribution stays Used even
+  describing one shared allowance. Products use compact rows without a separate
+  Used caption: the section title says it. Every value is Used, and products have no independent reset or quota. Attribution stays Used even
   when allowance windows show Remaining. No remainder or total is invented.
 - Real egui interaction responses retain usage links, keyboard focus, accessible
   full wording and numeric range 0–100. The board surfaces, provider marks,
