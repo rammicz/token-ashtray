@@ -13,6 +13,7 @@ fn card(id: &str, name: &str) -> ProviderCard {
             resets_at: None,
         }],
         usage_breakdown: vec![],
+        breakdown_window: None,
         status: Status::Live,
         detail: String::new(),
         link: String::new(),

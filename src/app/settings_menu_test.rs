@@ -266,6 +266,7 @@ fn cards() -> Vec<ProviderCard> {
         price: None,
         meters: vec![],
         usage_breakdown: vec![],
+        breakdown_window: None,
         status: Status::Reconnect,
         detail: String::new(),
         link: String::new(),

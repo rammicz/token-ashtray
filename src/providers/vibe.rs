@@ -603,6 +603,7 @@ impl Provider for Vibe {
         card.price = usage.price;
         card.meters = usage.meters;
         card.usage_breakdown = usage.usage_breakdown;
+        card.breakdown_window = usage.breakdown_window;
         card.status = Status::Live;
         card.detail.clear();
         card.fetched_at = Some(OffsetDateTime::now_utc());

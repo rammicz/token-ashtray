@@ -75,10 +75,11 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
   Every meter fills the card width; equal provider cards remain.
 - Unavailable providers retain their error/reconnect reason; absent readings
   do not become 0%.
-- Product attribution is a separate Shared quota used section, explicitly
-  describing one shared allowance. Products use compact rows without a separate
-  Used caption: the section title says it. Every value is Used, and products have no independent reset or quota. Attribution stays Used even
-  when allowance windows show Remaining. No remainder or total is invented.
+- Product attribution is a separate Shared quota used section (Weekly quota
+  used for Claude, which reports several windows), explicitly describing one
+  shared allowance. Products use compact rows without a separate Used caption:
+  the section title says it. Every value is Used, and products have no
+  independent reset or quota. Attribution stays Used even when allowance windows show Remaining. No remainder or total is invented.
 - Real egui interaction responses retain usage links, keyboard focus, accessible
   full wording and numeric range 0–100. The board surfaces, provider marks,
   interface icons, ordering and window behavior remain intact.

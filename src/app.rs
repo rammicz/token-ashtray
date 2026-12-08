@@ -3131,10 +3131,11 @@ fn quota_row_layout(
 }
 
 fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) {
+    let window = card.breakdown_window.as_deref().unwrap_or("Shared");
     ui.add_space(8.0);
     ui.separator();
     ui.label(
-        egui::RichText::new("Shared quota used")
+        egui::RichText::new(format!("{window} quota used"))
             .size(12.0)
             .color(palette(ui.ctx()).text),
     );
@@ -3173,8 +3174,9 @@ fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) 
             },
         );
         let description = format!(
-            "{}: {value} of the shared quota used. This is usage attribution, not a separate allowance.",
-            product.label
+            "{}: {value} of the {} quota used. This is usage attribution, not a separate allowance.",
+            product.label,
+            window.to_lowercase()
         );
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -4486,6 +4488,7 @@ mod geometry_tests {
     fn header_metadata_preserves_plan_and_reported_price_in_one_bounded_region() {
         let card = ProviderCard {
             usage_breakdown: vec![],
+            breakdown_window: None,
             id: "provider".into(),
             short_name: "Provider with a deliberately long name".into(),
             plan: Some("pro".into()),
@@ -4519,6 +4522,7 @@ mod quota_display_tests {
                 resets_at: None,
             }],
             usage_breakdown: vec![],
+            breakdown_window: None,
             status: Status::Live,
             detail: String::new(),
             link: String::new(),

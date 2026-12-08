@@ -125,6 +125,7 @@ fn fixture_card() -> ProviderCard {
             resets_at: None,
         }],
         usage_breakdown: vec![],
+        breakdown_window: None,
         status: Status::Live,
         detail: String::new(),
         link: String::new(),

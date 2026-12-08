@@ -143,6 +143,10 @@ Notes:
   and earlier `limits[]` entries; entries with missing/invalid percentages or
   with all-missing, blank, filler-only, or `"<redacted>"` label fields are
   skipped rather than defaulting to `0%` or synthetic labels.
+- `seven_day_breakdown.rows[]` supplies product attribution of the Weekly
+  window: `display_name` and `percent_of_limit` (share of the limit, unlike
+  `percent`, which is the share of what was used). Unused products and rows
+  without a name or share are skipped. Attribution is never a quota meter.
 - Billing and unrecognised codename fields (`extra_usage`, `spend`, e.g.
   `nimbus_quill`) are ignored and never emitted as quota meters.
 

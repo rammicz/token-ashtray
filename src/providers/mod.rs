@@ -33,6 +33,7 @@ impl Descriptor {
             price: None,
             meters: vec![],
             usage_breakdown: vec![],
+            breakdown_window: None,
             status: Status::Reconnect,
             detail: format!("Checking existing login… {}", self.login),
             link: self.link.into(),
@@ -77,6 +78,7 @@ pub struct Usage {
     pub price: Option<String>,
     pub meters: Vec<Meter>,
     pub usage_breakdown: Vec<ProductUsage>,
+    pub breakdown_window: Option<String>,
 }
 
 #[async_trait]
@@ -94,6 +96,7 @@ pub trait Provider: Send + Sync {
         card.price = usage.price;
         card.meters = usage.meters;
         card.usage_breakdown = usage.usage_breakdown;
+        card.breakdown_window = usage.breakdown_window;
         card.status = Status::Live;
         card.detail = String::new();
         card.fetched_at = Some(OffsetDateTime::now_utc());

@@ -176,12 +176,35 @@ impl Provider for Claude {
         if meters.is_empty() {
             return Err(D.invalid());
         }
+        let usage_breakdown = if seen.contains("weekly") {
+            weekly_breakdown(&payload["seven_day_breakdown"])
+        } else {
+            vec![]
+        };
         Ok(Usage {
             meters,
             plan: string_at(payload, &["_plan"]),
+            breakdown_window: (!usage_breakdown.is_empty()).then(|| "Weekly".into()),
+            usage_breakdown,
             ..Default::default()
         })
     }
+}
+
+/// Products that used part of the weekly limit. `percent_of_limit` is the share
+/// of the limit; `percent` is only the share of what was used.
+fn weekly_breakdown(breakdown: &Value) -> Vec<ProductUsage> {
+    breakdown["rows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(ProductUsage {
+                label: clean_text(row.get("display_name"))?.to_owned(),
+                used_percent: percent100(&row["percent_of_limit"]).filter(|used| *used > 0.0)?,
+            })
+        })
+        .collect()
 }
 
 fn limit_meter(entry: &Value) -> Option<Meter> {
@@ -585,6 +608,36 @@ mod tests {
                 ("Sonnet 4.5 weekly", 15.0),
             ]
         );
+    }
+
+    #[test]
+    fn weekly_breakdown_lists_used_products_as_a_share_of_the_weekly_limit() {
+        let mut payload = json!({
+            "seven_day": {"utilization": 18.0},
+            "seven_day_breakdown": {"rows": [
+                {"key": "claude_code", "display_name": "Claude Code", "percent": 83, "percent_of_limit": 15},
+                {"key": "chat", "display_name": "Chats", "percent": 17, "percent_of_limit": 3},
+                {"key": "cowork", "display_name": "Cowork", "percent": 0, "percent_of_limit": 0},
+                {"key": "other", "display_name": "Other", "percent": 5},
+                {"key": "new", "display_name": " ", "percent_of_limit": 4}
+            ]}
+        });
+        let usage = Claude.parse(&payload).unwrap();
+        assert_eq!(usage.meters.len(), 1, "attribution is not a quota window");
+        assert_eq!(usage.breakdown_window.as_deref(), Some("Weekly"));
+        assert_eq!(
+            usage
+                .usage_breakdown
+                .iter()
+                .map(|product| (product.label.as_str(), product.used_percent))
+                .collect::<Vec<_>>(),
+            vec![("Claude Code", 15.0), ("Chats", 3.0)]
+        );
+
+        // Without the weekly window there is nothing to attribute.
+        payload["five_hour"] = payload["seven_day"].take();
+        let usage = Claude.parse(&payload).unwrap();
+        assert!(usage.usage_breakdown.is_empty() && usage.breakdown_window.is_none());
     }
 
     #[test]

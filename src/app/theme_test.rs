@@ -69,6 +69,7 @@ fn provider() -> ProviderCard {
             label: "CLI".into(),
             used_percent: 25.0,
         }],
+        breakdown_window: None,
         status: Status::Live,
         detail: String::new(),
         link: String::new(),

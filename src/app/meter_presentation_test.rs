@@ -865,6 +865,11 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
                 resets_at: Some(quota_now() + time::Duration::hours(2)),
             })
             .into();
+        provider.breakdown_window = Some("Weekly".into());
+        provider.usage_breakdown = vec![ProductUsage {
+            label: "Claude Code".into(),
+            used_percent: 55.0,
+        }];
         let mut input = accessibility_input();
         input.screen_rect = Some(egui::Rect::from_min_size(
             Pos2::ZERO,
@@ -914,7 +919,11 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
         assert_eq!(main.len(), 1, "only the tightest window is full size");
         assert!(main[0].contains_rect(find(&mode.percent_label(60.0))));
         let compact = tracks(COMPACT_TRACK_HEIGHT);
-        assert_eq!(compact.len(), 2);
+        assert_eq!(compact.len(), 3, "two windows and one product");
+        find("Weekly quota used");
+        assert!(accessibility_nodes(&output).iter().any(|(_, node)| {
+            accessibility_text(node).starts_with("Claude Code: 55% of the weekly quota used.")
+        }));
         for (track, (label, used)) in
             compact
                 .iter()

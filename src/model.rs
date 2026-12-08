@@ -37,6 +37,10 @@ pub struct ProviderCard {
     /// snapshots do not include it, so they remain readable.
     #[serde(default)]
     pub usage_breakdown: Vec<ProductUsage>,
+    /// Label of the meter that `usage_breakdown` splits, when the provider
+    /// reports several windows and only one of them has attribution.
+    #[serde(default)]
+    pub breakdown_window: Option<String>,
     pub status: Status,
     pub detail: String,
     pub link: String,
@@ -274,6 +278,7 @@ mod tests {
         }))
         .unwrap();
         assert!(card.usage_breakdown.is_empty());
+        assert_eq!(card.breakdown_window, None);
     }
 
     #[test]
@@ -298,6 +303,7 @@ mod tests {
                     used_percent: 1.0,
                 },
             ],
+            breakdown_window: None,
             status: Status::Live,
             detail: String::new(),
             link: String::new(),
