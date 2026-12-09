@@ -131,8 +131,9 @@ manual updates via the install guides remain available anytime.
 See [build and run from source](docs/RELEASE.md#build-and-run-from-source) for
 commands and release measurements, and [CONTRIBUTING.md](CONTRIBUTING.md) for
 the checks to run before submitting a change. GitHub Actions remain disabled;
-a tag push does not create packages. Every release candidate needs package and native installation checks. Windows
-release verification is tracked in the [Windows checklist](docs/WINDOWS-ACCEPTANCE.md). Historical
+a tag push does not create packages. Every release candidate needs package checks. Native Windows
+checks are not a release gate (owner decision, 9 December 2026); the
+[Windows checklist](docs/WINDOWS-ACCEPTANCE.md) is only an optional reference. Historical
 provider evidence is in [Data sources](docs/DATA-SOURCES.md); it does not replace
 verification of a new release candidate.
 
