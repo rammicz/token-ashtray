@@ -214,7 +214,6 @@ struct ProviderCard {
 | `eframe` / `egui` | MIT/Apache-2.0. `with_always_on_top()` gives the board pin. No system webview dependency. |
 | `tray-icon` | Tray on Windows and Linux (and macOS when it is added); the crate Tauri uses. |
 | `reqwest` | `default-features = false`, `features = ["rustls-tls", "json"]`. rustls, **not** native-tls — native-tls drags in OpenSSL and breaks static Linux builds. |
-| `rusqlite` | `features = ["bundled"]` so SQLite compiles in and there is no system library to find. Needed for Cursor. |
 | `tokio` | Poll scheduler and timeouts. |
 | `serde` / `serde_json` | Credential files and API responses. |
 | `directories` | Per-OS config/data paths. |

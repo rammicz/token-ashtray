@@ -1,5 +1,12 @@
 # Native Windows 11 acceptance
 
+> **Owner decision, 9 December 2026 ([#27](https://github.com/rammicz/token-ashtray/issues/27)):**
+> the native Windows checks are dropped. Nothing in this checklist is a release
+> gate or blocks a release. It stays here only as an optional reference for a
+> manual check on a native Windows machine. Releases rely on the local gates in
+> [CONTRIBUTING.md](../CONTRIBUTING.md), the package and hash checks in
+> [RELEASE.md](RELEASE.md) and the native Linux checks.
+
 ## Graphical setup
 
 Use the exact final `Token-Ashtray-Setup.exe` and checksum from the draft

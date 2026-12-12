@@ -5,7 +5,7 @@
 All your limits. One tray.
 
 A single-binary desktop app that shows how much of each AI subscription you have
-left — Claude, Cursor, Codex, Grok, Copilot, Kimi and friends — as a tray icon
+left — Claude, Codex, Grok, Copilot, Kimi and friends — as a tray icon
 with one persistent board window that you can pin above other applications.
 
 ## Download and install
@@ -39,8 +39,6 @@ provider logins, with different sources for different services:
 
 - **Claude, Codex, Grok and Kimi:** their first-party CLI login files. Follow the
   provider's reconnect instruction if a login is missing or expired.
-- **Cursor and Grok Bot:** Cursor desktop sign-in, read from its local SQLite
-  storage without writing to the database. Grok Bot shares the Cursor account.
 - **GitHub Copilot:** an already configured `GITHUB_COPILOT_GITHUB_TOKEN`,
   `COPILOT_GITHUB_TOKEN`, `GITHUB_COPILOT_API_TOKEN`, or `GITHUB_TOKEN`
   environment value (in that order), existing CLI/editor `apps.json` /
@@ -133,8 +131,9 @@ manual updates via the install guides remain available anytime.
 See [build and run from source](docs/RELEASE.md#build-and-run-from-source) for
 commands and release measurements, and [CONTRIBUTING.md](CONTRIBUTING.md) for
 the checks to run before submitting a change. GitHub Actions remain disabled;
-a tag push does not create packages. Every release candidate needs package and native installation checks. Windows
-release verification is tracked in the [Windows checklist](docs/WINDOWS-ACCEPTANCE.md). Historical
+a tag push does not create packages. Every release candidate needs package checks. Native Windows
+checks are not a release gate (owner decision, 9 December 2026); the
+[Windows checklist](docs/WINDOWS-ACCEPTANCE.md) is only an optional reference. Historical
 provider evidence is in [Data sources](docs/DATA-SOURCES.md); it does not replace
 verification of a new release candidate.
 

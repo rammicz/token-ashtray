@@ -16,8 +16,8 @@ the update client checks/downloads signed releases and applies after Quit. No
 login/token/cookies/telemetry or arbitrary URL is added. Releases starting with
 `v0.3.0` embed the owner's Ed25519 trust root (`src/updates/production-root-v1.json`)
 and publish a signed `token-ashtray-updates.json` manifest; end-to-end N→N+1
-update apply awaits a newer signed release, and Windows update apply still
-needs native QA.
+update apply awaits a newer signed release; native Windows update-apply QA
+is not a release gate (owner decision, 9 December 2026).
 
 The [owner operations](owner-signing-operations.md) separate offline root
 transition authority from ordinary release approval, bind frozen requests and
@@ -42,5 +42,5 @@ renewal assumptions in historical research do not override the current contract.
 
 No public project manifest or package is proved by an unrelated GitHub probe or
 these offline fixtures alone; end-to-end N→N+1 upgrade evidence across two
-signed releases and native Windows update-apply QA remain separate verification
-steps.
+signed releases remain a separate verification step; native Windows
+update-apply QA is not a release gate (owner decision, 9 December 2026).

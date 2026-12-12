@@ -12,12 +12,6 @@
     "license": "MIT"
   },
   {
-    "provider": "cursor",
-    "source": "https://raw.githubusercontent.com/glincker/thesvg/9e7c56e6602bba6f71b32b045fd6133f9e9b40d4/public/icons/cursor/default.svg",
-    "sha256": "cd0e3e5d8991a4cdd4577f8896cd063105207665165c73e25a1ff918dd367eb7",
-    "license": "CC0-1.0"
-  },
-  {
     "provider": "copilot",
     "source": "https://raw.githubusercontent.com/glincker/thesvg/9e7c56e6602bba6f71b32b045fd6133f9e9b40d4/public/icons/github-copilot/default.svg",
     "sha256": "38b9324574b647fcda85d87642a0bf3c7804dcf4b7ad9f534f924de38a1dfbe4",

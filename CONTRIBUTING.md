@@ -26,6 +26,6 @@ captures, local paths or personal data; see
 [the fixture provenance notes](tests/fixtures/PROVENANCE.md).
 
 A Linux run or a Windows GNU compatibility build does not establish native
-Windows behavior. Use the [native Windows checklist](docs/WINDOWS-ACCEPTANCE.md)
-for that. Release preparation, third-party notices, measurements and packages
+Windows behavior. The [native Windows checklist](docs/WINDOWS-ACCEPTANCE.md)
+is an optional reference for that; it is not a release gate. Release preparation, third-party notices, measurements and packages
 follow [the release procedure](docs/RELEASE.md).

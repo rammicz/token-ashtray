@@ -13,13 +13,9 @@ fn logo_asset(provider_id: &str) -> Option<(&'static str, &'static [u8])> {
             "codex",
             include_bytes!("../assets/providers/codex.rgba").as_slice(),
         )),
-        "grok" | "grok-bot" => Some((
+        "grok" => Some((
             "grok",
             include_bytes!("../assets/providers/grok.rgba").as_slice(),
-        )),
-        "cursor" => Some((
-            "cursor",
-            include_bytes!("../assets/providers/cursor.rgba").as_slice(),
         )),
         "copilot" => Some((
             "copilot",

@@ -20,7 +20,8 @@ production Ed25519 trust root (`src/updates/production-root-v1.json`) and
 publish a signed `token-ashtray-updates.json` manifest; automatic updates
 remain off by default and send no request until enabled or manually triggered
 via **Check for updates**. End-to-end N→N+1 upgrade verification across two
-signed releases and native Windows acceptance remain required.
+signed releases remain required; native Windows acceptance is not a release
+gate (owner decision, 9 December 2026).
 
 ## Automation and G7 boundary
 

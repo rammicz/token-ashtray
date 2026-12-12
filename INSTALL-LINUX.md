@@ -102,7 +102,7 @@ For a custom location, pass the same `--install-dir` used to install it.
 Removal deletes the app-owned menu launcher, its Start at login entry, and
 the installed executable, while keeping your settings. To remove Token
 Ashtray's settings too, add `--remove-settings`. This deletes only the
-`config.toml` path shown above. It never deletes Claude, Codex, Cursor, Grok,
+`config.toml` path shown above. It never deletes Claude, Codex, Grok,
 Copilot, Kimi, Antigravity, Mistral Vibe, or other provider CLI credentials.
 Repeat removal is safe.
 
@@ -149,8 +149,7 @@ or **Open board** raises or restores a board that is already open.
 ## Provider sign-in and updates
 
 Setup does not sign into providers. Open the relevant CLI or editor and follow
-the provider-specific reconnect message: Cursor/Grok Bot use Cursor desktop;
-Copilot uses existing environment credentials, editor/CLI login files, or a
+the provider-specific reconnect message: Copilot uses existing environment credentials, editor/CLI login files, or a
 read-only GitHub CLI (`gh`) `hosts.yml` fallback; Antigravity uses its
 signed-in CLI; and Mistral Vibe uses `MISTRAL_API_KEY` (environment or
 `~/.vibe/.env`) or the installed `vibe` / `vibe-app-server` CLI with its

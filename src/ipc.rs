@@ -711,7 +711,7 @@ mod tests {
         let ParentMessage::Snapshot(cards) = serde_json::from_str(&encoded).unwrap() else {
             panic!("snapshot")
         };
-        assert_eq!(cards.len(), 9);
+        assert_eq!(cards.len(), 7);
         assert!(cards.contains_key("antigravity"));
         assert!(cards.contains_key("vibe"));
         assert!(!encoded.contains("access_token"));

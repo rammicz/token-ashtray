@@ -148,8 +148,9 @@ Packages produced by the retained workflow land in a draft release with their
 separate manual maintainer action; local builds do not publish anything.
 
 Native Windows tray, popup, pin, credential-path and autostart checks are
-run on a native Windows machine; see the Windows checklist. Cross
-compilation and CI tests are not native runtime verification. On Linux, X11 supports app-managed positioning and
+not a release gate (owner decision, 9 December 2026); the Windows checklist
+is only an optional reference. Cross compilation and CI tests are not native
+runtime verification. On Linux, X11 supports app-managed positioning and
 pinning; Wayland relies on compositor rules and the UI disables unsupported
 controls. Antigravity quota is live through its CLI; see DATA-SOURCES §9 for
 the states it does not yet parse.
@@ -269,5 +270,5 @@ no longer an acceptance requirement.
 
 The earlier GNU Windows compatibility package predates the final dependency
 license changes and is not a release artifact. The retained workflow targets a
-Windows MSVC package for delivery once Actions are re-enabled; follow
-[native Windows acceptance](WINDOWS-ACCEPTANCE.md) on a native Windows machine.
+Windows MSVC package for delivery once Actions are re-enabled; its
+native Windows acceptance is not a release gate (owner decision, 9 December 2026).
