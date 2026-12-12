@@ -14,9 +14,10 @@ download and safe Quit/apply are intended to run automatically after client
 opt-in, not require owner attendance for each installation. Releases starting
 with `v0.3.0` embed the owner's production Ed25519 trust root
 (`src/updates/production-root-v1.json`) and ship a signed
-`token-ashtray-updates.json` manifest; end-to-end N→N+1 update acceptance
-across two signed releases remains pending; native Windows QA is not a
-release gate (owner decision, 9 December 2026).
+`token-ashtray-updates.json` manifest. The public-channel update from `v0.3.0`
+to `v0.4.0` was accepted on Linux on 2026-12-12. The native Windows update has
+not been run; native Windows QA is not a release gate (owner decision,
+9 December 2026).
 
 ## Separate root and release authority
 
