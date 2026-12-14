@@ -148,10 +148,16 @@ class UpdateHandoff(unittest.TestCase):
         self.assertIn("while CheckForMutexes(AppGuard) and (Tenths < AppExitTimeoutSeconds * 10)", wait)
         self.assertIn("Nothing was changed.", wait)
         prepare = self.script[self.script.index("function PrepareToInstall"):]
+        prepare = prepare[:prepare.index("\nend;")]
         self.assertTrue(prepare.startswith(
             "function PrepareToInstall(var NeedsRestart: Boolean): String;\nbegin\n"
             "  Result := WaitForAppExit;\n  if Result <> '' then\n    Exit;\n"))
-        self.assertLess(prepare.index("WaitForAppExit"), prepare.index("RunHelper"))
+        self.assertLess(prepare.index("WaitForAppExit"), prepare.index("ValidateInstallPreflight"))
+        # Install preflight runs natively in Inno Setup so silent updates never
+        # stall on powershell.exe / AMSI scanning a temp script.
+        self.assertNotIn("RunHelper", prepare)
+        self.assertNotIn("ExtractTemporaryFile", prepare)
+        self.assertIn("IsInstalledAppLocked", wait)
 
     def test_only_one_setup_runs_at_a_time(self):
         guard = re.search(r"^  SetupGuard = '(Local\\TokenAshtraySetup-\{[0-9A-F-]+\})';$",
