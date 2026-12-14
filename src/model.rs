@@ -18,6 +18,54 @@ pub struct ProductUsage {
     pub used_percent: f32,
 }
 
+/// Prepaid money that pays for usage beyond the included quota, in USD cents.
+/// It is kept apart from `meters` so it never changes the remaining quota.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraCredit {
+    pub left_cents: Option<u64>,
+    pub spent_this_month_cents: Option<u64>,
+}
+
+impl ExtraCredit {
+    /// `None` when there is neither a balance nor spending to show.
+    pub fn new(left_cents: Option<u64>, spent_this_month_cents: Option<u64>) -> Option<Self> {
+        [left_cents, spent_this_month_cents]
+            .iter()
+            .any(|cents| cents.is_some_and(|cents| cents > 0))
+            .then_some(Self {
+                left_cents,
+                spent_this_month_cents,
+            })
+    }
+
+    /// Credit available this month: what is left plus what was spent. Unknown
+    /// unless both amounts are reported.
+    pub fn total_cents(&self) -> Option<u64> {
+        self.left_cents?
+            .checked_add(self.spent_this_month_cents?)
+            .filter(|total| *total > 0)
+    }
+
+    pub fn used_percent(&self) -> Option<f32> {
+        let total = self.total_cents()?;
+        Some((self.spent_this_month_cents? as f64 / total as f64 * 100.0) as f32)
+    }
+
+    pub fn amounts_label(&self) -> String {
+        let left = self.left_cents.map(|c| format!("{} left", dollars(c)));
+        let spent = self
+            .spent_this_month_cents
+            .filter(|cents| *cents > 0)
+            .map(|c| format!("{} spent this month", dollars(c)));
+        let parts: Vec<_> = left.into_iter().chain(spent).collect();
+        parts.join(" · ")
+    }
+}
+
+pub fn dollars(cents: u64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Live,
@@ -41,6 +89,9 @@ pub struct ProviderCard {
     /// reports several windows and only one of them has attribution.
     #[serde(default)]
     pub breakdown_window: Option<String>,
+    /// Absent from older IPC snapshots, like `usage_breakdown`.
+    #[serde(default)]
+    pub extra_credit: Option<ExtraCredit>,
     pub status: Status,
     pub detail: String,
     pub link: String,
@@ -279,6 +330,50 @@ mod tests {
         .unwrap();
         assert!(card.usage_breakdown.is_empty());
         assert_eq!(card.breakdown_window, None);
+        assert_eq!(card.extra_credit, None);
+    }
+
+    #[test]
+    fn extra_credit_total_is_left_plus_spent_when_both_are_known() {
+        for (left, spent, total, used) in [
+            (Some(7500), Some(2500), Some(10_000), Some(25.0)),
+            (Some(1250), Some(0), Some(1250), Some(0.0)),
+            (Some(0), Some(705), Some(705), Some(100.0)),
+            (Some(1250), None, None, None),
+            (None, Some(705), None, None),
+        ] {
+            let credit = ExtraCredit::new(left, spent).unwrap();
+            assert_eq!(credit.total_cents(), total);
+            assert_eq!(credit.used_percent(), used);
+        }
+    }
+
+    #[test]
+    fn extra_credit_label_shows_only_reported_amounts() {
+        for (left, spent, expected) in [
+            (
+                Some(1250),
+                Some(705),
+                Some("$12.50 left · $7.05 spent this month"),
+            ),
+            (Some(1250), Some(0), Some("$12.50 left")),
+            (Some(1250), None, Some("$12.50 left")),
+            (
+                Some(0),
+                Some(705),
+                Some("$0.00 left · $7.05 spent this month"),
+            ),
+            (None, Some(5), Some("$0.05 spent this month")),
+            (Some(0), Some(0), None),
+            (None, None, None),
+        ] {
+            assert_eq!(
+                ExtraCredit::new(left, spent)
+                    .map(|credit| credit.amounts_label())
+                    .as_deref(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -304,6 +399,7 @@ mod tests {
                 },
             ],
             breakdown_window: None,
+            extra_credit: None,
             status: Status::Live,
             detail: String::new(),
             link: String::new(),

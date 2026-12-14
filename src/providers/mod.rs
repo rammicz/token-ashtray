@@ -8,7 +8,7 @@ mod grok;
 mod kimi;
 mod vibe;
 
-use crate::model::{Meter, ProductUsage, ProviderCard, Status};
+use crate::model::{ExtraCredit, Meter, ProductUsage, ProviderCard, Status};
 use async_trait::async_trait;
 pub use credentials::Credentials;
 use reqwest::{Client, Response};
@@ -33,6 +33,7 @@ impl Descriptor {
             meters: vec![],
             usage_breakdown: vec![],
             breakdown_window: None,
+            extra_credit: None,
             status: Status::Reconnect,
             detail: format!("Checking existing login… {}", self.login),
             link: self.link.into(),
@@ -78,6 +79,7 @@ pub struct Usage {
     pub meters: Vec<Meter>,
     pub usage_breakdown: Vec<ProductUsage>,
     pub breakdown_window: Option<String>,
+    pub extra_credit: Option<ExtraCredit>,
 }
 
 #[async_trait]
@@ -96,6 +98,7 @@ pub trait Provider: Send + Sync {
         card.meters = usage.meters;
         card.usage_breakdown = usage.usage_breakdown;
         card.breakdown_window = usage.breakdown_window;
+        card.extra_credit = usage.extra_credit;
         card.status = Status::Live;
         card.detail = String::new();
         card.fetched_at = Some(OffsetDateTime::now_utc());

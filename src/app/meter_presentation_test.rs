@@ -870,6 +870,7 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
             label: "Claude Code".into(),
             used_percent: 55.0,
         }];
+        provider.extra_credit = token_ashtray::model::ExtraCredit::new(Some(7500), Some(2500));
         let mut input = accessibility_input();
         input.screen_rect = Some(egui::Rect::from_min_size(
             Pos2::ZERO,
@@ -919,8 +920,18 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
         assert_eq!(main.len(), 1, "only the tightest window is full size");
         assert!(main[0].contains_rect(find(&mode.percent_label(60.0))));
         let compact = tracks(COMPACT_TRACK_HEIGHT);
-        assert_eq!(compact.len(), 3, "two windows and one product");
-        find("Weekly quota used");
+        assert_eq!(compact.len(), 4, "two windows, credit and one product");
+        let credit = find("Extra credit");
+        assert!(credit.top() >= compact[1].bottom(), "credit follows quotas");
+        assert!(compact[2].bottom() <= find("Weekly quota used").top());
+        find(&mode.percent_label(25.0));
+        find(match mode {
+            QuotaDisplayMode::Used => "$25.00 of $100.00",
+            QuotaDisplayMode::Remaining => "$75.00 of $100.00",
+        });
+        assert!(accessibility_nodes(&output).iter().any(|(_, node)| {
+            accessibility_text(node).contains("$75.00 left · $25.00 spent this month")
+        }));
         assert!(accessibility_nodes(&output).iter().any(|(_, node)| {
             accessibility_text(node).starts_with("Claude Code: 55% of the weekly quota used.")
         }));

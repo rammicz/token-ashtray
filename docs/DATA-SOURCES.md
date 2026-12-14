@@ -210,6 +210,19 @@ Notes:
   extra allowance or reset. Missing/invalid attribution is omitted; unrelated
   recognized billing meters survive. No free Chat counter or reset is inferred
   from an absent field.
+- The credit view also reports prepaid money for usage beyond the shared pool:
+  `prepaidBalance.val` (credit left) and `additionalUsageLimit.spent.val` (spent
+  in the current calendar month). Both are USD cents. The card shows an
+  "Extra credit" bar, hidden when both are zero or absent. No total is reported,
+  so the bar uses left + spent: the credit available this month. It therefore
+  starts full again each calendar month and grows with a top-up. When only one
+  amount is reported, the card shows it as text. Extra credit never changes the
+  remaining quota or the tray value. xAI's CLI documents the
+  [cent unit and zero omission](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/extensions/billing.rs#L19-L25)
+  and shows the absolute value because credit can be booked as negative cents;
+  the adapter does the same. `additionalUsageLimit` was observed in a read-only
+  response on 2026-12-14 and is not in that CLI source. Its `state` is not
+  interpreted.
 - `/v1/billing?format=credits` is the primary usage request; `/v1/user?include=subscription`
   and legacy `/v1/billing` run concurrently with a shorter 10-second per-request
   timeout and fail soft (degrading to `null`) when `/v1/billing?format=credits`

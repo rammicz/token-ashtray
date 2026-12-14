@@ -14,6 +14,7 @@ fn card(id: &str, name: &str) -> ProviderCard {
         }],
         usage_breakdown: vec![],
         breakdown_window: None,
+        extra_credit: None,
         status: Status::Live,
         detail: String::new(),
         link: String::new(),
