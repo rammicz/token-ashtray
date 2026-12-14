@@ -2902,7 +2902,7 @@ fn draw_card(
         draw_extra_credit(ui, card, credit, status, prefs.quota_display_mode);
     }
     if !card.usage_breakdown.is_empty() {
-        draw_usage_breakdown(ui, card, status);
+        draw_usage_breakdown(ui, card, status, prefs.quota_display_mode);
     }
 }
 
@@ -3183,23 +3183,16 @@ fn quota_row_layout(
     }
 }
 
-fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) {
+/// Products always show their used share, so each row says so when the
+/// allowance above it shows Remaining.
+fn draw_usage_breakdown(
+    ui: &mut egui::Ui,
+    card: &ProviderCard,
+    status: Status,
+    mode: QuotaDisplayMode,
+) {
     let window = card.breakdown_window.as_deref().unwrap_or("Shared");
     ui.add_space(8.0);
-    ui.separator();
-    ui.label(
-        egui::RichText::new(format!("{window} quota used"))
-            .size(12.0)
-            .color(palette(ui.ctx()).text),
-    );
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new("Product attribution · one shared allowance")
-                .size(12.0)
-                .color(palette(ui.ctx()).secondary),
-        )
-        .wrap(),
-    );
     for (index, product) in card.usage_breakdown.iter().enumerate() {
         let value = QuotaDisplayMode::Used.percent_label(product.used_percent);
         let row = draw_compact_row(
@@ -3207,7 +3200,10 @@ fn draw_usage_breakdown(ui: &mut egui::Ui, card: &ProviderCard, status: Status) 
             &CompactRow {
                 label: &product.label,
                 value: &value,
-                trailing: "",
+                trailing: match mode {
+                    QuotaDisplayMode::Remaining => "used",
+                    QuotaDisplayMode::Used => "",
+                },
                 cue: "",
                 percent: product.used_percent,
                 color: if status == Status::Live {
@@ -5433,7 +5429,7 @@ mod quota_display_tests {
                     "{visible}"
                 );
                 if breakdown {
-                    assert!(visible.contains("Shared quota used"));
+                    assert!(!visible.contains("quota used"));
                     assert!(visible.lines().any(|line| line == "12%"));
                     // Attribution fill is always 12% regardless of the allowance mode.
                     let bars: Vec<_> = shapes(&output)

@@ -342,10 +342,11 @@ fn presentation_board_keep_status_freshness_attribution_and_modes() {
                     && visible.contains("Allowance exhausted")
                     && visible.contains("Last updated 7m ago")
                     && visible.contains("Stale cached quota")
-                    && visible.contains("Shared quota used")
+                    && visible.contains("Foreground requests")
             );
             assert!(
                 !visible.contains("Resets in")
+                    && !visible.contains("quota used")
                     && !visible.contains("Quota Used")
                     && !visible.contains("Quota Remaining")
             );
@@ -441,7 +442,12 @@ fn grok_credit_response_keeps_product_attribution_used_in_both_modes() {
                     )));
                 }
                 let visible = text(&output);
-                assert!(visible.contains("Shared quota used"));
+                assert!(!visible.contains("quota used"));
+                assert_eq!(
+                    visible.lines().filter(|line| *line == "used").count(),
+                    if mode == QuotaDisplayMode::Used { 0 } else { 3 },
+                    "products say used only where the allowance shows Remaining"
+                );
                 assert!(visible.contains("Grok Build") && visible.contains("Grok Chat"));
                 assert!(!visible.lines().any(|line| line == "Used"));
                 let bars: Vec<_> = shapes(&output)
@@ -923,7 +929,19 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
         assert_eq!(compact.len(), 4, "two windows, credit and one product");
         let credit = find("Extra credit");
         assert!(credit.top() >= compact[1].bottom(), "credit follows quotas");
-        assert!(compact[2].bottom() <= find("Weekly quota used").top());
+        assert!(compact[2].bottom() <= find("Claude Code").top());
+        let gap = compact[2].bottom()..=find("Claude Code").top();
+        assert!(
+            !all.iter().any(|shape| match shape {
+                egui::Shape::LineSegment { points, .. } => gap.contains(&points[0].y),
+                egui::Shape::Text(t) => {
+                    t.galley.job.text.contains("shared allowance")
+                        || t.galley.job.text.contains("quota used")
+                }
+                _ => false,
+            }),
+            "product rows follow the quotas without a rule, title or caption"
+        );
         find(&mode.percent_label(25.0));
         find(match mode {
             QuotaDisplayMode::Used => "$25.00 of $100.00",
