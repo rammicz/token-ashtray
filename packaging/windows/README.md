@@ -59,9 +59,11 @@ directory, installation marker, shortcut description and Run value name match
 the legacy helper. Graphical upgrades keep the installation path stable;
 moving an existing graphical installation is not supported.
 
-Before writing application files, Inno invokes the embedded helper with
-`-ValidateOnly`. It checks running processes and ownership without copying,
-creating shortcuts or changing startup entries. Inno then installs files and
+Before writing application files, Inno runs native read-only preflight checks
+matching the helper's `-ValidateOnly` contract (ownership markers, running
+executable lock, Start menu shortcut, and `Run` entry) without spawning
+PowerShell on a temporary script or changing files, shortcuts or startup
+entries. Inno then installs files and
 the shortcut in its rollback-capable transaction; canceling before that
 transaction leaves the existing installation intact. A later file-copy error
 uses Inno's rollback, including restoration of replaced application files.

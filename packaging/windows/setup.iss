@@ -38,7 +38,6 @@ Source: "{#PackageDir}\token-ashtray.exe"; DestDir: "{app}"; Flags: ignoreversio
 Source: "{#PackageDir}\.token-ashtray-install"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PackageDir}\.token-ashtray-setup"; DestDir: "{app}\.setup"; Flags: ignoreversion
 Source: "{#PackageDir}\install-windows.ps1"; DestDir: "{app}\.setup"; Flags: ignoreversion
-Source: "{#PackageDir}\install-windows.ps1"; Flags: dontcopy
 Source: "{#PackageDir}\LICENSE"; DestDir: "{app}\.setup"; Flags: ignoreversion
 Source: "{#PackageDir}\THIRD-PARTY.md"; DestDir: "{app}\.setup"; Flags: ignoreversion
 Source: "{#PackageDir}\LICENSE-REVIEW.md"; DestDir: "{app}\.setup"; Flags: ignoreversion
@@ -71,6 +70,9 @@ const
   // Beside its log, a refused setup leaves this marker, so the app does not
   // count that start as a failed attempt (src/updates/store.rs).
   RefusedExtension = '.refused';
+  INVALID_HANDLE_VALUE = $FFFFFFFF;
+  GENERIC_WRITE = $40000000;
+  OPEN_EXISTING = 3;
 
 var
   // Kept open until setup exits, which releases the guard.
@@ -85,6 +87,14 @@ function GetFileAttributes(FileName: String): Cardinal;
 
 function CreateMutexW(Attributes: Cardinal; InitialOwner: Integer; Name: String): Cardinal;
   external 'CreateMutexW@kernel32.dll stdcall';
+
+function CreateFileW(FileName: String; DesiredAccess, ShareMode,
+  SecurityAttributes, CreationDisposition, FlagsAndAttributes,
+  TemplateFile: Cardinal): Cardinal;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+function CloseHandle(Handle: Cardinal): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
 
 function HasSwitch(Switch: String): Boolean;
 var
@@ -168,21 +178,50 @@ begin
   RelaunchIncompleteUpdate;
 end;
 
-// With /WAITAPP, wait until every app process has exited, so no file is in
-// use. If the app is still running at the timeout, nothing is changed.
+// Returns True when token-ashtray.exe in Directory exists as an ordinary file
+// and cannot yet be opened exclusively for writing (e.g. a tray or UI child
+// process still holds the image open).
+function IsInstalledAppLocked(Directory: String): Boolean;
+var
+  ExePath: String;
+  Attributes: Cardinal;
+  Handle: Cardinal;
+begin
+  Result := False;
+  ExePath := AddBackslash(Directory) + 'token-ashtray.exe';
+  Attributes := GetFileAttributes(ExePath);
+  if (Attributes = $FFFFFFFF) or ((Attributes and $410) <> 0) then
+    Exit;
+  Handle := CreateFileW(ExePath, GENERIC_WRITE, 0, 0, OPEN_EXISTING,
+    FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle <> INVALID_HANDLE_VALUE then
+    CloseHandle(Handle)
+  else
+    Result := True;
+end;
+
+// With /WAITAPP, wait until every app process has exited and released the
+// installed executable, so no file is in use. If the app is still running at
+// the timeout, nothing is changed.
 function WaitForAppExit: String;
 var
   Tenths: Integer;
+  AppDir: String;
 begin
   Result := '';
   if not HasSwitch(WaitAppSwitch) then
     Exit;
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Tenths := 0;
   while CheckForMutexes(AppGuard) and (Tenths < AppExitTimeoutSeconds * 10) do begin
     Sleep(100);
     Tenths := Tenths + 1;
   end;
-  if CheckForMutexes(AppGuard) then
+  while IsInstalledAppLocked(AppDir) and (Tenths < AppExitTimeoutSeconds * 10) do begin
+    Sleep(100);
+    Tenths := Tenths + 1;
+  end;
+  if CheckForMutexes(AppGuard) or IsInstalledAppLocked(AppDir) then
     Result := 'Token Ashtray is still running after ' + IntToStr(AppExitTimeoutSeconds) +
       ' seconds. Nothing was changed.'
   else
@@ -253,6 +292,105 @@ begin
     Result := 'Installation checks failed (exit ' + IntToStr(ExitCode) + '). No further changes were made.';
 end;
 
+// Native read-only install preflight matching install-windows.ps1 -ValidateOnly.
+// Runs directly in Inno Setup without spawning powershell.exe on a temp script,
+// avoiding Windows Defender/AMSI startup stalls during silent updates.
+function ValidateInstallPreflight: String;
+var
+  Directory, MarkerPath, TargetExe, ShortcutPath: String;
+  Attributes, MarkerAttr, ExeAttr, ShortcutAttr: Cardinal;
+  Marker: AnsiString;
+  FindRec: TFindRec;
+  Shell, Shortcut: Variant;
+  RawTarget, ShortcutTarget, ShortcutDesc, ShortcutArgs: String;
+  RunValue, ExpectedRun: String;
+begin
+  Result := '';
+  Directory := RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{app}')));
+  Attributes := GetFileAttributes(Directory);
+  if Attributes <> $FFFFFFFF then begin
+    if (Attributes and $410) <> $10 then begin
+      Result := 'Expected an ordinary installation directory: ' + Directory;
+      Exit;
+    end;
+    MarkerPath := AddBackslash(Directory) + '.token-ashtray-install';
+    MarkerAttr := GetFileAttributes(MarkerPath);
+    if MarkerAttr <> $FFFFFFFF then begin
+      if (MarkerAttr and $410) <> 0 then begin
+        Result := 'Expected an ordinary file: ' + MarkerPath;
+        Exit;
+      end;
+      if not LoadStringFromFile(MarkerPath, Marker) or
+          (Marker <> 'Token Ashtray per-user installation' + #10) then begin
+        Result := 'Installation marker is unrelated: ' + MarkerPath;
+        Exit;
+      end;
+    end else if FindFirst(AddBackslash(Directory) + '*', FindRec) then begin
+      try
+        repeat
+          if (FindRec.Name <> '.') and (FindRec.Name <> '..') then begin
+            Result := 'Installation directory contains unrelated files: ' + Directory;
+            Exit;
+          end;
+        until not FindNext(FindRec);
+      finally
+        FindClose(FindRec);
+      end;
+    end;
+  end;
+
+  TargetExe := AddBackslash(Directory) + 'token-ashtray.exe';
+  ExeAttr := GetFileAttributes(TargetExe);
+  if ExeAttr <> $FFFFFFFF then begin
+    if (ExeAttr and $410) <> 0 then begin
+      Result := 'Expected an ordinary file: ' + TargetExe;
+      Exit;
+    end;
+    if IsInstalledAppLocked(Directory) then begin
+      Result := 'Token Ashtray is running. Quit it from its tray menu, then run setup again. Nothing was changed.';
+      Exit;
+    end;
+  end;
+
+  ShortcutPath := ExpandConstant('{userprograms}\Token Ashtray.lnk');
+  ShortcutAttr := GetFileAttributes(ShortcutPath);
+  if ShortcutAttr <> $FFFFFFFF then begin
+    if (ShortcutAttr and $410) <> 0 then begin
+      Result := 'Expected an ordinary file: ' + ShortcutPath;
+      Exit;
+    end;
+    try
+      Shell := CreateOleObject('WScript.Shell');
+      Shortcut := Shell.CreateShortcut(ShortcutPath);
+      RawTarget := Shortcut.TargetPath;
+      ShortcutDesc := Shortcut.Description;
+      ShortcutArgs := Shortcut.Arguments;
+    except
+      Result := 'Unrelated or stale Start menu shortcut at ' + ShortcutPath + '; resolve it before setup.';
+      Exit;
+    end;
+    if RawTarget = '' then
+      ShortcutTarget := ''
+    else
+      ShortcutTarget := RemoveBackslashUnlessRoot(ExpandFileName(RawTarget));
+    if (ShortcutDesc <> 'Token Ashtray per-user launcher') or
+        (CompareText(ShortcutTarget, TargetExe) <> 0) or
+        (ShortcutArgs <> '') then begin
+      Result := 'Unrelated or stale Start menu shortcut at ' + ShortcutPath + '; resolve it before setup.';
+      Exit;
+    end;
+  end;
+
+  if RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Token Ashtray') then begin
+    ExpectedRun := '"' + TargetExe + '" --autostart';
+    if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run',
+        'Token Ashtray', RunValue) or (Trim(RunValue) <> ExpectedRun) then begin
+      Result := 'Unrelated or stale Run value ''Token Ashtray''; resolve it before setup.';
+      Exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := WaitForAppExit;
@@ -261,8 +399,7 @@ begin
   Result := SetupResourcesError;
   if Result <> '' then
     Exit;
-  ExtractTemporaryFile('install-windows.ps1');
-  Result := RunHelper(ExpandConstant('{tmp}\install-windows.ps1'), 'Install', True);
+  Result := ValidateInstallPreflight;
 end;
 
 function InitializeUninstall: Boolean;
