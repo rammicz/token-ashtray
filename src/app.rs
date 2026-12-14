@@ -45,7 +45,7 @@ use token_ashtray::{
 const UPDATES_CONTROL: &str = "Check for updates automatically";
 const UPDATE_EXPLANATION: &str = "When on, Token Ashtray checks the project's GitHub releases once a day and downloads verified updates. GitHub sees your IP address, app version and platform. Nothing else is sent.";
 
-/// One plain sentence for the settings menu.
+/// One plain sentence for the Updates dialog.
 fn update_status_text(status: &UpdateStatus) -> String {
     let failed = |reason: &str| format!("The last update check failed: {reason}.");
     match status {
@@ -2281,12 +2281,11 @@ fn draw_board_with_updates(
                                         let mut updates = prefs.updates_enabled;
                                         let response = ui.checkbox(&mut updates, UPDATES_CONTROL);
                                         settings_control(&response, UPDATES_CONTROL);
+                                        let response = response.on_hover_text(UPDATE_EXPLANATION);
                                         if response.changed() {
                                             action.updates_enabled = Some(updates);
                                             action.changed = true;
                                         }
-                                        ui.label(egui::RichText::new(UPDATE_EXPLANATION).small());
-                                        ui.label(update_status_text(update_status));
                                         let checking =
                                             matches!(update_status, UpdateStatus::Checking);
                                         let check_button = ui.add_enabled(

@@ -2,7 +2,7 @@
 use eframe::egui::{self, Context, Frame, Id};
 use token_ashtray::updates::{Unavailable, UpdateStatus};
 
-pub(super) const CHECK_CONTROL: &str = "Check for updates";
+pub(super) const CHECK_CONTROL: &str = "Check for updates now";
 pub(super) const RESTART_CONTROL: &str = "Update & restart";
 pub(super) const RELEASES_URL: &str = "https://github.com/rammicz/token-ashtray/releases";
 

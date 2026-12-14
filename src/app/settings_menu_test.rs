@@ -691,20 +691,17 @@ fn appearance_choices_are_accessible_and_keyboard_reachable_in_small_board() {
 }
 
 #[test]
-fn update_opt_in_is_off_by_default_explained_and_toggles_by_keyboard() {
+fn update_opt_in_is_off_by_default_and_toggles_by_keyboard_without_extra_text() {
     let size = egui::vec2(800.0, 800.0);
     let mut harness = MenuHarness::new(size, 1.0, false);
     harness.update_status = UpdateStatus::Unavailable(Unavailable::NoTrustRoot);
     let open = harness.open();
     assert!(!harness.prefs.updates_enabled);
-    // The explanation and status are painted below the opt-in.
+    // The explanation and status live in the Updates dialog, not in the menu.
+    assert!(!shows_text(&open, UPDATE_EXPLANATION));
+    assert!(!shows_text(&open, "Updates are unavailable"));
     let checkbox = row_y(&open.output, UPDATES_CONTROL);
-    let explanation = row_y(&open.output, UPDATE_EXPLANATION);
-    let status = row_y(
-        &open.output,
-        "Updates are unavailable: this build has no release signing key.",
-    );
-    assert!(checkbox < explanation && explanation < status);
+    assert!(checkbox < row_y(&open.output, "Check for updates now"));
     for expected in [true, false] {
         let id = harness.render(vec![]).control(UPDATES_CONTROL).id;
         harness.ctx.memory_mut(|memory| memory.request_focus(id));
@@ -744,7 +741,7 @@ fn settings_menu_exposes_manual_check_and_restart_controls() {
     let mut harness = MenuHarness::new(size, 1.0, false);
     harness.update_status = UpdateStatus::Ready("0.3.1".into());
     let open = harness.open();
-    // Both "Check for updates" and "Update & restart" appear in the menu when ready.
+    // Both "Check for updates now" and "Update & restart" appear in the menu when ready.
     let check_button = open.control(updates_dialog::CHECK_CONTROL).rect.center();
     assert!(
         open.controls
