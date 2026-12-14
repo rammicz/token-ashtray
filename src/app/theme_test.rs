@@ -70,6 +70,7 @@ fn provider() -> ProviderCard {
             used_percent: 25.0,
         }],
         breakdown_window: None,
+        extra_credit: None,
         status: Status::Live,
         detail: String::new(),
         link: String::new(),

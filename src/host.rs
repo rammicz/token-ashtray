@@ -420,6 +420,7 @@ mod quota_display_tests {
             }],
             usage_breakdown: vec![],
             breakdown_window: None,
+            extra_credit: None,
             status: Status::Live,
             detail: String::new(),
             link: String::new(),

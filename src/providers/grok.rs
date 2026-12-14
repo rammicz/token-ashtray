@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{number, percent100, timestamp};
+use crate::model::{ExtraCredit, number, percent100, timestamp};
 use serde_json::json;
 use std::{io::Read, path::Path};
 pub struct Grok;
@@ -151,6 +151,7 @@ impl Provider for Grok {
         Ok(Usage {
             meters,
             usage_breakdown,
+            extra_credit: extra_credit(credits),
             plan: resolve_plan(&payload["user"], &payload["billing"], &payload["credits"]),
             ..Default::default()
         })
@@ -323,6 +324,23 @@ fn is_unified_billing_period(config: &Value) -> bool {
             .is_some_and(|period| !period.is_empty())
 }
 
+/// Prepaid balance and this month's spending from the credits view.
+fn extra_credit(config: &Value) -> Option<ExtraCredit> {
+    ExtraCredit::new(
+        usd_cents(&config["prepaidBalance"]),
+        usd_cents(&config["additionalUsageLimit"]["spent"]),
+    )
+}
+
+/// A `Cent` message. proto3 JSON omits a zero `val`, so `{}` means $0. Credit
+/// may be booked as negative cents; xAI's own CLI shows the absolute value too.
+fn usd_cents(value: &Value) -> Option<u64> {
+    match value.as_object()?.get("val") {
+        None => Some(0),
+        Some(val) => number(val).map(|cents| cents.abs().round() as u64),
+    }
+}
+
 fn product_usage(config: &Value) -> Vec<crate::model::ProductUsage> {
     config["productUsage"]
         .as_array()
@@ -450,6 +468,40 @@ mod tests {
                 used_percent: 5.0,
             }]
         );
+    }
+
+    #[test]
+    fn prepaid_balance_is_extra_credit_and_never_changes_the_quota_meter() {
+        // Synthetic amounts in the shape observed on 2026-12-14.
+        let parse = |balance: Value, limit: Value| {
+            let usage = Grok
+                .parse(&json!({"credits": {"config": {
+                    "creditUsagePercent": 100,
+                    "prepaidBalance": balance,
+                    "additionalUsageLimit": limit
+                }}}))
+                .unwrap();
+            assert_eq!(usage.meters.len(), 1);
+            assert_eq!(usage.meters[0].used_percent, 100.0);
+            usage.extra_credit
+        };
+        let credit = |left, spent| ExtraCredit::new(left, spent);
+        let spent = json!({"state": "STATE_NONE", "spent": {"val": 705}});
+        for balance in [1250, -1250] {
+            assert_eq!(
+                parse(json!({"val": balance}), spent.clone()),
+                credit(Some(1250), Some(705))
+            );
+        }
+        // proto3 zero omission: an emptied balance is still worth showing.
+        assert_eq!(parse(json!({}), spent), credit(Some(0), Some(705)));
+        assert_eq!(
+            parse(json!({"val": 1250}), json!(null)),
+            credit(Some(1250), None)
+        );
+        assert_eq!(parse(json!({"val": 0}), json!({"spent": {}})), None);
+        assert_eq!(parse(json!(null), json!(null)), None);
+        assert_eq!(parse(json!({"val": "bad"}), json!({"spent": 7})), None);
     }
 
     #[test]

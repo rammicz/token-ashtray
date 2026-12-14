@@ -2899,6 +2899,9 @@ fn draw_card(
                 .color(palette(ui.ctx()).secondary),
         );
     }
+    if let Some(credit) = &card.extra_credit {
+        draw_extra_credit(ui, card, credit, status, prefs.quota_display_mode);
+    }
     if !card.usage_breakdown.is_empty() {
         draw_usage_breakdown(ui, card, status);
     }
@@ -2953,6 +2956,57 @@ fn draw_quotas(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: Quo
             &quota_detail(meter, status),
         );
     }
+}
+
+/// A compact bar over the credit available this month, or plain text when the
+/// provider reports only one of the two amounts.
+fn draw_extra_credit(
+    ui: &mut egui::Ui,
+    card: &ProviderCard,
+    credit: &token_ashtray::model::ExtraCredit,
+    status: Status,
+    mode: QuotaDisplayMode,
+) {
+    use token_ashtray::model::dollars;
+    const LABEL: &str = "Extra credit";
+    let amounts = credit.amounts_label();
+    let (Some(used), Some(total)) = (credit.used_percent(), credit.total_cents()) else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("{LABEL}: {amounts}"))
+                    .size(12.0)
+                    .color(palette(ui.ctx()).text),
+            )
+            .wrap(),
+        );
+        return;
+    };
+    let shown = match mode {
+        QuotaDisplayMode::Remaining => credit.left_cents,
+        QuotaDisplayMode::Used => credit.spent_this_month_cents,
+    }
+    .unwrap_or_default();
+    let rect = draw_compact_row(
+        ui,
+        &CompactRow {
+            label: LABEL,
+            value: &mode.percent_label(used),
+            trailing: &format!("{} of {}", dollars(shown), dollars(total)),
+            cue: "",
+            percent: mode.percent(used),
+            color: meter_color(100.0 - used, status, COMPACT_ACCENT, ui.visuals().dark_mode),
+        },
+    );
+    quota_interaction(
+        ui,
+        rect,
+        Id::new(("extra-credit", &card.id)),
+        &card.link,
+        LABEL,
+        used,
+        mode,
+        &amounts,
+    );
 }
 
 const COMPACT_ACCENT: usize = 1;
@@ -4489,6 +4543,7 @@ mod geometry_tests {
         let card = ProviderCard {
             usage_breakdown: vec![],
             breakdown_window: None,
+            extra_credit: None,
             id: "provider".into(),
             short_name: "Provider with a deliberately long name".into(),
             plan: Some("pro".into()),
@@ -4523,6 +4578,7 @@ mod quota_display_tests {
             }],
             usage_breakdown: vec![],
             breakdown_window: None,
+            extra_credit: None,
             status: Status::Live,
             detail: String::new(),
             link: String::new(),
