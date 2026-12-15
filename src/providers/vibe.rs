@@ -33,8 +33,18 @@ const SUBSCRIPTION_ENDPOINT: &str = "https://api.mistral.ai/v1/billing/subscript
 const BUDGET_ENDPOINT: &str = "https://api.mistral.ai/v1/billing/budget";
 const ENV_KEY: &str = "MISTRAL_API_KEY";
 const APP_SERVER_TIMEOUT: Duration = Duration::from_secs(18);
+const APP_SERVER_RETRY_TIMEOUT: Duration = Duration::from_secs(25);
+/// One poll attempt must cover both app-server budgets (18 s + 25 s) plus
+/// process teardown.
+const APP_SERVER_POLL_BUDGET: Duration = Duration::from_secs(48);
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_RPC_BYTES: usize = 512 * 1024;
+/// The app server is a third-party Python process: on a cold or unhealthy
+/// machine (antivirus scans, a stalled Windows service such as WMI) its startup
+/// can outrun the first budget even though a second attempt would succeed, so
+/// time out once, retry, and then point at the HTTP-only path that never starts
+/// the server at all.
+const APP_SERVER_TIMEOUT_HINT: &str = "Mistral Vibe app server did not answer two account checks in a row; its startup can stall on a slow or stuck system service. Set MISTRAL_API_KEY in ~/.vibe/.env to read the allowance over HTTP without starting the server.";
 
 /// Parse one dotenv file's MISTRAL_API_KEY without loading a dotenv crate:
 /// `KEY=VALUE` lines, `#` comments, optional `export ` prefix, optional quotes.
@@ -259,8 +269,43 @@ async fn stop(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
-async fn query_app_server(binary: &Path) -> Result<Value> {
-    query_app_server_with_timeout(binary, APP_SERVER_TIMEOUT).await
+/// Why an app-server query failed: a stall (no answer within the budget) gets
+/// one retry with a larger budget, anything else fails fast.
+#[derive(Debug)]
+enum AppServerFailure {
+    TimedOut,
+    Failed(ProviderError),
+}
+impl From<ProviderError> for AppServerFailure {
+    fn from(error: ProviderError) -> Self {
+        AppServerFailure::Failed(error)
+    }
+}
+
+/// First attempt with the snappy budget; on a stall, one retry with the larger
+/// budget before reporting the actionable hint.
+async fn query_app_server_resilient(binary: &Path) -> Result<Value> {
+    query_app_server_resilient_with(binary, APP_SERVER_TIMEOUT, APP_SERVER_RETRY_TIMEOUT).await
+}
+
+async fn query_app_server_resilient_with(
+    binary: &Path,
+    first: Duration,
+    retry: Duration,
+) -> Result<Value> {
+    match query_app_server_with_timeout(binary, first).await {
+        Ok(payload) => Ok(payload),
+        Err(AppServerFailure::TimedOut) => {
+            match query_app_server_with_timeout(binary, retry).await {
+                Ok(payload) => Ok(payload),
+                Err(AppServerFailure::TimedOut) => {
+                    Err(ProviderError::error(APP_SERVER_TIMEOUT_HINT))
+                }
+                Err(AppServerFailure::Failed(error)) => Err(error),
+            }
+        }
+        Err(AppServerFailure::Failed(error)) => Err(error),
+    }
 }
 
 fn build_app_server_command(binary: &Path, isolated_home: &Path) -> Command {
@@ -278,7 +323,10 @@ fn build_app_server_command(binary: &Path, isolated_home: &Path) -> Command {
     process
 }
 
-async fn query_app_server_with_timeout(binary: &Path, timeout: Duration) -> Result<Value> {
+async fn query_app_server_with_timeout(
+    binary: &Path,
+    timeout: Duration,
+) -> std::result::Result<Value, AppServerFailure> {
     let isolated = tempfile::Builder::new()
         .prefix("token-ashtray-vibe-")
         .tempdir()
@@ -336,15 +384,16 @@ async fn query_app_server_with_timeout(binary: &Path, timeout: Duration) -> Resu
             drop(stdin);
             drop(reader);
             stop(&mut child).await;
-            let message = match other {
-                Ok(Err(RpcError::TooLarge)) => {
-                    "Mistral Vibe app server returned more output than the safe limit"
+            Err(match other {
+                Ok(Err(RpcError::TooLarge)) => AppServerFailure::Failed(ProviderError::error(
+                    "Mistral Vibe app server returned more output than the safe limit",
+                )),
+                Ok(Err(RpcError::Io(message) | RpcError::Protocol(message))) => {
+                    AppServerFailure::Failed(ProviderError::error(message))
                 }
-                Ok(Err(RpcError::Io(message) | RpcError::Protocol(message))) => message,
-                Err(_) => "Mistral Vibe account check timed out",
+                Err(_) => AppServerFailure::TimedOut,
                 Ok(Ok(_)) => unreachable!(),
-            };
-            Err(ProviderError::error(message))
+            })
         }
     };
     drop(isolated);
@@ -588,13 +637,16 @@ impl Provider for Vibe {
         }
         parse_http_payload(payload)
     }
+    fn poll_timeout(&self) -> Option<Duration> {
+        Some(APP_SERVER_POLL_BUDGET)
+    }
     async fn poll(&self, client: &Client) -> Result<ProviderCard> {
         let payload = match self.discover() {
             Ok(mut credentials) => self.fetch(client, &mut credentials).await?,
             Err(error) if error.status != Status::Reconnect => return Err(error),
             Err(reconnect) => {
                 let binary = discover_app_server().ok_or(reconnect)?;
-                query_app_server(&binary).await?
+                query_app_server_resilient(&binary).await?
             }
         };
         let usage = self.parse(&payload)?;
@@ -975,10 +1027,10 @@ for line in sys.stdin:
         let hung = directory.path().join("hung-server");
         fs::write(&hung, "#!/bin/sh\nexec sleep 30\n").unwrap();
         fs::set_permissions(&hung, fs::Permissions::from_mode(0o700)).unwrap();
-        let err = query_app_server_with_timeout(&hung, Duration::from_millis(150))
+        let failure = query_app_server_with_timeout(&hung, Duration::from_millis(150))
             .await
             .unwrap_err();
-        assert!(err.message.contains("timed out"), "{}", err.message);
+        assert!(matches!(failure, AppServerFailure::TimedOut), "{failure:?}");
 
         let noisy = directory.path().join("noisy-server");
         fs::write(
@@ -987,10 +1039,88 @@ for line in sys.stdin:
         )
         .unwrap();
         fs::set_permissions(&noisy, fs::Permissions::from_mode(0o700)).unwrap();
-        let err = query_app_server_with_timeout(&noisy, Duration::from_secs(5))
+        match query_app_server_with_timeout(&noisy, Duration::from_secs(5))
             .await
-            .unwrap_err();
-        assert!(err.message.contains("safe limit"), "{}", err.message);
+            .unwrap_err()
+        {
+            AppServerFailure::Failed(error) => {
+                assert!(error.message.contains("safe limit"), "{}", error.message)
+            }
+            AppServerFailure::TimedOut => panic!("expected an oversized-output failure"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn app_server_stall_gets_one_retry_then_an_actionable_hint() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+
+        // Recovers on the second launch: the first run stalls past its budget.
+        let launches = directory.path().join("flaky-launches");
+        let flaky = directory.path().join("flaky-server");
+        fs::write(
+            &flaky,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, sys, time
+with open("{launches}", "a") as f:
+    f.write("x\n")
+if sum(1 for _ in open("{launches}")) < 2:
+    time.sleep(30)
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    if m == "initialize":
+        print(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":{{"serverInfo":{{"name":"vibe-app-server","version":"3.1.5"}}}}}}), flush=True)
+    elif m == "session/start":
+        print(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":{{"state":{{"session":{{"id":"sess-1"}}}}}}}}), flush=True)
+    elif m == "account/read":
+        print(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":{{"account":{{"status":"ready","plan":{{"name":"INDIVIDUAL","title":"Pro"}},"budget":{{"usagePercentage":25.0,"resetAt":None,"paygEnabled":False}}}}}}}}), flush=True)
+    elif m == "session/stop":
+        print(json.dumps({{"jsonrpc":"2.0","id":msg["id"],"result":{{}}}}), flush=True)
+        break
+"#,
+                launches = launches.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&flaky, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let payload = query_app_server_resilient_with(
+            &flaky,
+            Duration::from_millis(150),
+            Duration::from_millis(30_000),
+        )
+        .await
+        .unwrap();
+        let usage = Vibe.parse(&payload).unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("Pro"));
+        assert_eq!(usage.meters[0].used_percent, 25.0);
+        assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2);
+
+        // Two stalls in a row: the hint points at the HTTP-only escape hatch.
+        let stalls = directory.path().join("stall-launches");
+        let hung = directory.path().join("hung-server-2");
+        fs::write(
+            &hung,
+            format!(
+                "#!/bin/sh\necho x >> \"{stalls}\"\nexec sleep 30\n",
+                stalls = stalls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hung, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = query_app_server_resilient_with(
+            &hung,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.message, APP_SERVER_TIMEOUT_HINT);
+        assert_eq!(fs::read_to_string(&stalls).unwrap().lines().count(), 2);
     }
 
     #[test]

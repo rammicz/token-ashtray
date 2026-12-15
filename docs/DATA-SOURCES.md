@@ -23,7 +23,7 @@ present; otherwise it queries the installed first-party `vibe-app-server` over
 stdio JSON-RPC using an ephemeral session inside an isolated temporary
 `VIBE_HOME`, so the CLI retains ownership of its OS-keyring / OIDC login
 (`vibe --setup`) without Token Ashtray ever reading the OS credential store; see
-[§10](#10-mistral-vibe--live-linux-via-vibe-app-server).
+[§10](#10-mistral-vibe--live-linux--windows-via-vibe-app-server).
 An app opened from a desktop launcher may inherit different environment values
 from a terminal. See the provider sections below for exact paths and precedence.
 
@@ -591,7 +591,7 @@ onboarding flags and a project identifier, not readable login credentials.
 
 ---
 
-## 10. Mistral Vibe — live Linux via `vibe-app-server`
+## 10. Mistral Vibe — live Linux & Windows via `vibe-app-server`
 
 ### Protocol (from the first-party CLI source, 2026-11-24 / 2026-11-26)
 
@@ -621,8 +621,14 @@ The installed `mistral-vibe` Python package (verified on 3.1.5) is the protocol 
      excluding user MCP servers, plugins, hooks and `~/.vibe` files while
      leaving `~/.vibe` untouched and allowing `vibe-app-server` to authenticate
      through its own OS-keyring login with zero model turns. Execution is
-     bounded (18-second timeout, 512 KiB stdout cap, `kill_on_drop`,
-     `CREATE_NO_WINDOW` on Windows, clean reap before temp-dir cleanup).
+     bounded (18-second timeout per attempt with one 25-second retry on a
+     stall, 512 KiB stdout cap, `kill_on_drop`, `CREATE_NO_WINDOW` on
+     Windows, clean reap before temp-dir cleanup). A second consecutive
+     stall reports an actionable error pointing at the HTTP-only path, which
+     never starts the server: app-server startup can outrun any budget on
+     machines with a slow or stuck system service (observed 2026-12-15: a
+     wedged Winmgmt left Python 3.14's `platform` module - which queries
+     WMI at import - silent for minutes).
 - **Direct HTTP endpoints** (`vibe/app_server/_billing.py`):
   - `billing/subscription` → `{"plan_name": string, "vibe_payg_enabled": bool|null}`
   - `billing/budget` → `{"vibe_budget": {"usage_percentage": number, "initial_budget":
@@ -647,8 +653,12 @@ The installed `mistral-vibe` Python package (verified on 3.1.5) is the protocol 
   with exit 0, and returned a `Live` card with plan `Pro`, meter
   `Vibe Code allowance` and an RFC 3339 UTC `resetAt`. The synthetic structural
   fixture `tests/fixtures/vibe-account.json` mirrors the observed `AccountView`
-  shape without retaining account values. Native Windows validation of
-  `vibe-app-server.exe` remains deferred to a Windows machine.
+  shape without retaining account values. Native Windows validation
+  (2026-12-15): `vibe-app-server.exe` 3.1.5 discovered as a sibling of the
+  `vibe` launcher in `~/.local/bin`; the isolated handshake completed in ~5.7 s
+  and returned the same `AccountView` shape (`ready` / plan / budget). The repo's
+  Windows test additionally asserts `CREATE_NO_WINDOW` (no console) and removal
+  of the temporary `VIBE_HOME`.
 
 ---
 
@@ -670,7 +680,9 @@ The pattern every provider above follows:
 5. **Write it down here first**, then implement.
 
 Never require the user to paste a key. If a provider cannot be read from an
-existing login, it is not supported — see REQUIREMENTS §3.
+existing login, it is not supported — see REQUIREMENTS §3. The full
+methodology — route selection, the operational contract for spawned helpers,
+and the evidence bar — is [ADDING-PROVIDERS.md](ADDING-PROVIDERS.md).
 
 ## 12. Implementation verification (2026-09-05)
 
