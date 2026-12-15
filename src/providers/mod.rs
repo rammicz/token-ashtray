@@ -88,6 +88,12 @@ pub trait Provider: Send + Sync {
     fn discover(&self) -> Result<Credentials>;
     async fn fetch(&self, client: &Client, credentials: &mut Credentials) -> Result<Value>;
     fn parse(&self, payload: &Value) -> Result<Usage>;
+    /// Upper bound for one poll attempt. Providers that spawn a local helper
+    /// process — whose cold start can legitimately outrun the scheduler
+    /// default — ask for a longer budget here; `None` keeps the default.
+    fn poll_timeout(&self) -> Option<Duration> {
+        None
+    }
     async fn poll(&self, client: &Client) -> Result<ProviderCard> {
         let mut credentials = self.discover()?;
         let payload = self.fetch(client, &mut credentials).await?;

@@ -204,7 +204,8 @@ struct ProviderCard {
 ```
 
 - **A provider that fails never fails the app.** Each poll task is independently
-  timed out and caught; one dead provider shows a `reconnect`/`error` card while
+  timed out and caught (a provider that spawns a local helper process may ask
+  for a longer budget); one dead provider shows a `reconnect`/`error` card while
   the rest stay live.
 
 ### 5.1 Stack

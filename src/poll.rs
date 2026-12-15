@@ -327,12 +327,14 @@ async fn provider_loop(
         let task_provider = provider.clone();
         let task_client = client.clone();
         // Isolate a provider panic from every other task. Timeouts also cover
-        // authentication and a provider's complete fallback sequence.
+        // authentication and a provider's complete fallback sequence; a
+        // provider that spawns slow helper processes can raise its own budget.
+        let budget = provider.poll_timeout().unwrap_or(intervals.timeout);
         let mut task = tokio::spawn(async move { task_provider.poll(&task_client).await });
         let outcome = tokio::select! {
             _=control.shutdown.changed()=>{task.abort();return;},
 
-            result=tokio::time::timeout(intervals.timeout,&mut task)=>match result{
+            result=tokio::time::timeout(budget,&mut task)=>match result{
                 Ok(Ok(value))=>value,
                 Ok(Err(_))=>Err(ProviderError::error("Provider failed unexpectedly; other providers are still running")),
                 Err(_)=>{task.abort();Err(ProviderError::error("Provider request timed out"))}
