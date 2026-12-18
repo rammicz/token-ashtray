@@ -16,7 +16,7 @@ pub struct Antigravity;
 const D: Descriptor = Descriptor {
     id: "antigravity",
     name: "Antigravity",
-    link: "https://antigravity.google/docs/cli/commands/usage",
+    link: "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models",
     login: "Run `agy` and complete its login.",
 };
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1095,6 +1095,14 @@ mod tests {
                 "Models · Daily",
             ]
         );
+    }
+
+    #[test]
+    fn antigravity_link_opens_web_models_usage_settings() {
+        const EXPECTED: &str =
+            "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models";
+        assert_eq!(Antigravity.descriptor().link, EXPECTED);
+        assert_eq!(Antigravity.descriptor().empty().link, EXPECTED);
     }
 
     #[cfg(target_os = "linux")]
