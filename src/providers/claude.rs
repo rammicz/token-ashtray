@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{percent100, timestamp};
+use crate::model::{ExtraCredit, number, percent100, timestamp};
 use serde_json::json;
 use std::{collections::HashSet, io::Write};
 pub struct Claude;
@@ -11,7 +11,9 @@ const D: Descriptor = Descriptor {
 };
 const USAGE: &str = "https://api.anthropic.com/api/oauth/usage";
 const PROFILE: &str = "https://api.anthropic.com/api/oauth/profile";
+const PREPAID_ORIGIN: &str = "https://api.anthropic.com";
 const REFRESH: &str = "https://platform.claude.com/v1/oauth/token";
+const AUXILIARY_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn discover_at(path: PathBuf, diagnostic: &mut impl Write) -> Result<Credentials> {
     let credentials = Credentials::load(path.clone(), D, vec!["claudeAiOauth".into()])?;
@@ -48,31 +50,27 @@ fn refresh_body(credentials: &Credentials) -> Result<Option<RefreshBody>> {
     build_refresh_body(credentials).map(Some)
 }
 
-/// The credentials file caches `subscriptionType` at sign-in and never notices
-/// a plan change, so prefer the live profile. `plan_display_name` is what the
-/// account page shows ("Ultra"); `organization_type` ("claude_max") is the
-/// fallback. Returns `None` on any profile failure so usage still renders.
-async fn live_plan_at(
+/// Auxiliary OAuth GET (profile or prepaid credits). Returns `None` on any
+/// failure so usage meters still render.
+async fn fetch_auxiliary_at(
     client: &Client,
     credentials: &Credentials,
-    profile_endpoint: &str,
-) -> Option<String> {
+    endpoint: &str,
+) -> Option<Value> {
     let access = credentials.access(D).ok()?;
-    let Ok(profile) = response(
+    response(
         client
-            .get(profile_endpoint)
+            .get(endpoint)
             .bearer_auth(access)
             .header("anthropic-beta", "oauth-2025-04-20")
+            .timeout(AUXILIARY_TIMEOUT)
             .send()
             .await,
-        profile_endpoint,
+        endpoint,
         D,
     )
     .await
-    else {
-        return None;
-    };
-    plan_from_profile(&profile)
+    .ok()
 }
 
 async fn fetch_at(
@@ -80,6 +78,7 @@ async fn fetch_at(
     credentials: &mut Credentials,
     usage_endpoint: &str,
     profile_endpoint: &str,
+    prepaid_origin: Option<&str>,
     refresh_endpoint: &str,
     no_proxy_refresh: bool,
 ) -> Result<Value> {
@@ -112,11 +111,21 @@ async fn fetch_at(
         .get("subscriptionType")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    if let Some(plan) = live_plan_at(client, credentials, profile_endpoint)
-        .await
-        .or(cached)
-    {
+    let profile = fetch_auxiliary_at(client, credentials, profile_endpoint).await;
+    if let Some(plan) = profile.as_ref().and_then(plan_from_profile).or(cached) {
         payload["_plan"] = json!(plan);
+    }
+    if let Some(origin) = prepaid_origin
+        && payload["spend"]["balance"].is_null()
+        && let Some(org_uuid) = profile.as_ref().and_then(org_uuid_from_profile)
+    {
+        let prepaid_endpoint = format!(
+            "{}/api/oauth/organizations/{org_uuid}/prepaid/credits",
+            origin.trim_end_matches('/')
+        );
+        if let Some(prepaid) = fetch_auxiliary_at(client, credentials, &prepaid_endpoint).await {
+            payload["_prepaid"] = prepaid;
+        }
     }
     Ok(payload)
 }
@@ -134,6 +143,16 @@ fn plan_from_profile(profile: &Value) -> Option<String> {
         })
 }
 
+fn org_uuid_from_profile(profile: &Value) -> Option<&str> {
+    let uuid = clean_text(profile["organization"].get("uuid"))?;
+    (!uuid.is_empty()
+        && uuid.len() <= 128
+        && uuid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then_some(uuid)
+}
+
 #[async_trait]
 impl Provider for Claude {
     fn descriptor(&self) -> Descriptor {
@@ -146,7 +165,16 @@ impl Provider for Claude {
         )
     }
     async fn fetch(&self, client: &Client, credentials: &mut Credentials) -> Result<Value> {
-        fetch_at(client, credentials, USAGE, PROFILE, REFRESH, false).await
+        fetch_at(
+            client,
+            credentials,
+            USAGE,
+            PROFILE,
+            Some(PREPAID_ORIGIN),
+            REFRESH,
+            false,
+        )
+        .await
     }
     fn parse(&self, payload: &Value) -> Result<Usage> {
         let mut meters = Vec::new();
@@ -186,9 +214,146 @@ impl Provider for Claude {
             plan: string_at(payload, &["_plan"]),
             breakdown_window: (!usage_breakdown.is_empty()).then(|| "Weekly".into()),
             usage_breakdown,
+            extra_credit: extra_credit(payload),
             ..Default::default()
         })
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MoneyAmount {
+    minor: u64,
+    currency: String,
+    decimals: u8,
+}
+
+impl MoneyAmount {
+    fn same_unit(&self, other: &Self) -> bool {
+        self.currency == other.currency && self.decimals == other.decimals
+    }
+}
+
+fn parse_decimals(value: Option<&Value>) -> u8 {
+    value
+        .and_then(Value::as_u64)
+        .and_then(|d| u8::try_from(d).ok())
+        .filter(|d| *d <= 6)
+        .unwrap_or(2)
+}
+
+fn money_object(value: &Value) -> Option<MoneyAmount> {
+    let obj = value.as_object()?;
+    let minor = obj
+        .get("amount_minor")
+        .and_then(number)
+        .filter(|n| *n >= 0.0)?
+        .round() as u64;
+    let currency = clean_text(obj.get("currency"))
+        .unwrap_or("USD")
+        .to_ascii_uppercase();
+    let decimals = parse_decimals(
+        obj.get("exponent")
+            .or_else(|| obj.get("decimal_places")),
+    );
+    Some(MoneyAmount {
+        minor,
+        currency,
+        decimals,
+    })
+}
+
+fn prepaid_balance(prepaid: &Value) -> Option<MoneyAmount> {
+    if let Some(money) = money_object(&prepaid["balance"]["money"]) {
+        return Some(money);
+    }
+    let minor = prepaid
+        .get("amount")
+        .and_then(number)
+        .filter(|n| *n >= 0.0)?
+        .round() as u64;
+    let currency = clean_text(prepaid.get("currency"))
+        .unwrap_or("USD")
+        .to_ascii_uppercase();
+    Some(MoneyAmount {
+        minor,
+        currency,
+        decimals: 2,
+    })
+}
+
+/// Extra usage / usage credits from `spend`, `extra_usage`, and optional
+/// `/prepaid/credits`. Kept apart from `meters` so it never changes the
+/// remaining quota, and returns `None` when disabled/empty.
+fn extra_credit(payload: &Value) -> Option<ExtraCredit> {
+    let spend = &payload["spend"];
+    let extra = &payload["extra_usage"];
+
+    let spend_enabled = spend.get("enabled").and_then(Value::as_bool);
+    let spend_used = money_object(&spend["used"]).or_else(|| money_object(&spend["spent"]));
+    let spend_limit = money_object(&spend["limit"])
+        .or_else(|| money_object(&spend["cap"]))
+        .filter(|m| m.minor > 0);
+    let spend_balance = money_object(&spend["balance"]);
+
+    let extra_enabled = extra.get("is_enabled").and_then(Value::as_bool);
+    let extra_currency = clean_text(extra.get("currency"))
+        .unwrap_or("USD")
+        .to_ascii_uppercase();
+    let extra_decimals = parse_decimals(extra.get("decimal_places"));
+    let extra_used = extra
+        .get("used_credits")
+        .and_then(number)
+        .filter(|n| *n >= 0.0)
+        .map(|n| MoneyAmount {
+            minor: n.round() as u64,
+            currency: extra_currency.clone(),
+            decimals: extra_decimals,
+        });
+    let extra_limit = extra
+        .get("monthly_limit")
+        .and_then(number)
+        .filter(|n| *n > 0.0)
+        .map(|n| MoneyAmount {
+            minor: n.round() as u64,
+            currency: extra_currency,
+            decimals: extra_decimals,
+        });
+
+    let enabled = spend_enabled.unwrap_or(false) || extra_enabled.unwrap_or(false);
+    let spent = spend_used
+        .as_ref()
+        .filter(|m| m.minor > 0)
+        .cloned()
+        .or(extra_used)
+        .or(spend_used);
+    let limit = spend_limit.or(extra_limit);
+    let prepaid = prepaid_balance(&payload["_prepaid"]).filter(|m| m.minor > 0);
+    let balance = spend_balance.or(prepaid);
+
+    if enabled && let Some(lim) = limit {
+        let matching_spent = spent
+            .as_ref()
+            .filter(|s| s.same_unit(&lim))
+            .map(|s| s.minor);
+        let left = lim.minor.saturating_sub(matching_spent.unwrap_or(0));
+        return ExtraCredit::with_currency(lim.currency, lim.decimals, Some(left), matching_spent);
+    }
+
+    if let Some(bal) = balance {
+        let matching_spent = spent
+            .as_ref()
+            .filter(|s| s.same_unit(&bal))
+            .map(|s| s.minor);
+        if let Some(credit) =
+            ExtraCredit::with_currency(bal.currency, bal.decimals, Some(bal.minor), matching_spent)
+        {
+            return Some(credit);
+        }
+    }
+
+    spent
+        .filter(|s| s.minor > 0)
+        .and_then(|s| ExtraCredit::with_currency(s.currency, s.decimals, None, Some(s.minor)))
 }
 
 /// Products that used part of the weekly limit. `percent_of_limit` is the share
@@ -770,6 +935,7 @@ mod tests {
             credentials,
             usage_srv.url(),
             profile_srv.url(),
+            None,
             refresh_srv.url(),
             true,
         )
@@ -1147,5 +1313,255 @@ mod tests {
                 "Burst",
             ]
         );
+    }
+
+    #[test]
+    fn extra_usage_spend_and_prepaid_stay_out_of_meters_and_hide_when_empty() {
+        let captured: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/claude.json")).unwrap();
+        let captured_usage = Claude.parse(&captured).unwrap();
+        assert_eq!(captured_usage.extra_credit, None);
+
+        // Disabled extra usage with a remembered limit and zero spend stays hidden.
+        let disabled = Claude
+            .parse(&json!({
+                "seven_day": {"utilization": 89.0},
+                "extra_usage": {"is_enabled": false, "monthly_limit": 20000, "used_credits": 0},
+                "spend": {
+                    "enabled": false,
+                    "used": {"amount_minor": 0, "currency": "USD", "exponent": 2},
+                    "limit": {"amount_minor": 20000, "currency": "USD", "exponent": 2},
+                    "balance": null
+                },
+                "_prepaid": {
+                    "amount": 0,
+                    "currency": "EUR",
+                    "balance": {"money": {"amount_minor": 0, "currency": "EUR", "exponent": 2}}
+                }
+            }))
+            .unwrap();
+        assert_eq!(disabled.meters.len(), 1);
+        assert_eq!(disabled.meters[0].used_percent, 89.0);
+        assert_eq!(disabled.extra_credit, None);
+
+        // Enabled structured `spend` with used + limit produces a full bar.
+        let spend_cap = Claude
+            .parse(&json!({
+                "five_hour": {"utilization": 100.0},
+                "spend": {
+                    "enabled": true,
+                    "used": {"amount_minor": 14375, "currency": "USD", "exponent": 2},
+                    "limit": {"amount_minor": 20000, "currency": "USD", "exponent": 2},
+                    "balance": null
+                }
+            }))
+            .unwrap();
+        assert_eq!(spend_cap.meters.len(), 1);
+        assert_eq!(spend_cap.meters[0].used_percent, 100.0);
+        let credit = spend_cap.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, Some(5625));
+        assert_eq!(credit.spent_this_month_cents, Some(14375));
+        assert_eq!(credit.total_cents(), Some(20000));
+        assert_eq!(
+            credit.amounts_label(),
+            "$56.25 left · $143.75 spent this month"
+        );
+
+        // Overspend past the monthly cap clamps remaining at $0.00 instead of underflowing.
+        let overspend = Claude
+            .parse(&json!({
+                "five_hour": {"utilization": 100.0},
+                "spend": {
+                    "enabled": true,
+                    "used": {"amount_minor": 20500, "currency": "USD", "exponent": 2},
+                    "limit": {"amount_minor": 20000, "currency": "USD", "exponent": 2}
+                }
+            }))
+            .unwrap();
+        let credit = overspend.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, Some(0));
+        assert_eq!(credit.spent_this_month_cents, Some(20500));
+        assert_eq!(credit.used_percent(), Some(100.0));
+
+        // Legacy/minimal `extra_usage` without `spend` parses minor units and currency.
+        let legacy = Claude
+            .parse(&json!({
+                "seven_day": {"utilization": 50.0},
+                "extra_usage": {
+                    "is_enabled": true,
+                    "monthly_limit": 5000,
+                    "used_credits": 1250.0,
+                    "currency": "EUR",
+                    "decimal_places": 2
+                }
+            }))
+            .unwrap();
+        let credit = legacy.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, Some(3750));
+        assert_eq!(credit.spent_this_month_cents, Some(1250));
+        assert_eq!(
+            credit.amounts_label(),
+            "€37.50 left · €12.50 spent this month"
+        );
+
+        // Uncapped monthly spend shows spent-this-month text only.
+        let uncapped = Claude
+            .parse(&json!({
+                "seven_day": {"utilization": 50.0},
+                "spend": {
+                    "enabled": true,
+                    "used": {"amount_minor": 1250, "currency": "USD", "exponent": 2},
+                    "limit": null,
+                    "balance": null
+                }
+            }))
+            .unwrap();
+        let credit = uncapped.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, None);
+        assert_eq!(credit.spent_this_month_cents, Some(1250));
+        assert_eq!(credit.used_percent(), None);
+        assert_eq!(credit.amounts_label(), "$12.50 spent this month");
+
+        // Prepaid EUR balance never mixes with a $0 USD spend field.
+        let prepaid_eur = Claude
+            .parse(&json!({
+                "seven_day": {"utilization": 89.0},
+                "spend": {
+                    "enabled": false,
+                    "used": {"amount_minor": 0, "currency": "USD", "exponent": 2},
+                    "limit": null,
+                    "balance": null
+                },
+                "_prepaid": {
+                    "amount": 2000,
+                    "currency": "EUR",
+                    "balance": {"money": {"amount_minor": 2000, "currency": "EUR", "exponent": 2}}
+                }
+            }))
+            .unwrap();
+        let credit = prepaid_eur.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, Some(2000));
+        assert_eq!(credit.spent_this_month_cents, None);
+        assert_eq!(credit.amounts_label(), "€20.00 left");
+
+        // Same-currency prepaid balance + spent yields a combined bar.
+        let prepaid_same = Claude
+            .parse(&json!({
+                "seven_day": {"utilization": 89.0},
+                "spend": {
+                    "enabled": true,
+                    "used": {"amount_minor": 500, "currency": "EUR", "exponent": 2},
+                    "limit": null,
+                    "balance": null
+                },
+                "_prepaid": {
+                    "amount": 2500,
+                    "currency": "EUR",
+                    "balance": {"money": {"amount_minor": 2500, "currency": "EUR", "exponent": 2}}
+                }
+            }))
+            .unwrap();
+        let credit = prepaid_same.extra_credit.unwrap();
+        assert_eq!(credit.left_cents, Some(2500));
+        assert_eq!(credit.spent_this_month_cents, Some(500));
+        assert_eq!(credit.total_cents(), Some(3000));
+        assert_eq!(credit.amounts_label(), "€25.00 left · €5.00 spent this month");
+    }
+
+    #[tokio::test]
+    async fn fetch_reads_optional_prepaid_credits_and_fails_soft() {
+        use crate::providers::test_http::{MockServer, ScriptedReply, local_client};
+        let client = local_client();
+        let future_ms = (time::OffsetDateTime::now_utc().unix_timestamp() + 3600) * 1000;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(
+            &path,
+            json!({"claudeAiOauth": {
+                "accessToken": "synthetic-access",
+                "expiresAt": future_ms
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let mut credentials = discover_at(path, &mut Vec::new()).unwrap();
+
+        let usage_srv = MockServer::spawn("/api/oauth/usage", vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)]);
+        let profile_srv = MockServer::spawn(
+            "/api/oauth/profile",
+            vec![ScriptedReply::ok(
+                r#"{"organization":{"uuid":"org-1234","plan_display_name":"Ultra"}}"#,
+            )],
+        );
+        let prepaid_srv = MockServer::spawn(
+            "/api/oauth/organizations/org-1234/prepaid/credits",
+            vec![ScriptedReply::ok(
+                r#"{"amount":1500,"currency":"EUR","balance":{"money":{"amount_minor":1500,"currency":"EUR","exponent":2}}}"#,
+            )],
+        );
+        let prepaid_origin = prepaid_srv
+            .url()
+            .strip_suffix("/api/oauth/organizations/org-1234/prepaid/credits")
+            .unwrap();
+        let payload = fetch_at(
+            &client,
+            &mut credentials,
+            usage_srv.url(),
+            profile_srv.url(),
+            Some(prepaid_origin),
+            "http://127.0.0.1:1/unused",
+            true,
+        )
+        .await
+        .unwrap();
+        let prepaid_reqs = prepaid_srv.finish();
+        let _ = usage_srv.finish();
+        let _ = profile_srv.finish();
+
+        assert_eq!(prepaid_reqs.len(), 1);
+        assert!(
+            prepaid_reqs[0].starts_with("GET /api/oauth/organizations/org-1234/prepaid/credits ")
+        );
+        let usage = Claude.parse(&payload).unwrap();
+        assert_eq!(usage.plan.as_deref(), Some("Ultra"));
+        assert_eq!(
+            usage.extra_credit.unwrap().amounts_label(),
+            "€15.00 left"
+        );
+
+        // Failing prepaid endpoint degrades cleanly without failing usage.
+        let usage_srv = MockServer::spawn("/api/oauth/usage", vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)]);
+        let profile_srv = MockServer::spawn(
+            "/api/oauth/profile",
+            vec![ScriptedReply::ok(
+                r#"{"organization":{"uuid":"org-1234","plan_display_name":"Ultra"}}"#,
+            )],
+        );
+        let prepaid_srv = MockServer::spawn(
+            "/api/oauth/organizations/org-1234/prepaid/credits",
+            vec![ScriptedReply::status(403, r#"{"error":"forbidden"}"#)],
+        );
+        let prepaid_origin = prepaid_srv
+            .url()
+            .strip_suffix("/api/oauth/organizations/org-1234/prepaid/credits")
+            .unwrap();
+        let payload = fetch_at(
+            &client,
+            &mut credentials,
+            usage_srv.url(),
+            profile_srv.url(),
+            Some(prepaid_origin),
+            "http://127.0.0.1:1/unused",
+            true,
+        )
+        .await
+        .unwrap();
+        let _ = prepaid_srv.finish();
+        let _ = usage_srv.finish();
+        let _ = profile_srv.finish();
+
+        let usage = Claude.parse(&payload).unwrap();
+        assert_eq!(usage.meters.len(), 1);
+        assert_eq!(usage.extra_credit, None);
     }
 }

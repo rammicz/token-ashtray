@@ -2966,7 +2966,6 @@ fn draw_extra_credit(
     status: Status,
     mode: QuotaDisplayMode,
 ) {
-    use token_ashtray::model::dollars;
     const LABEL: &str = "Extra credit";
     let amounts = credit.amounts_label();
     let (Some(used), Some(total)) = (credit.used_percent(), credit.total_cents()) else {
@@ -2990,7 +2989,11 @@ fn draw_extra_credit(
         &CompactRow {
             label: LABEL,
             value: &mode.percent_label(used),
-            trailing: &format!("{} of {}", dollars(shown), dollars(total)),
+            trailing: &format!(
+                "{} of {}",
+                credit.format_amount(shown),
+                credit.format_amount(total)
+            ),
             cue: "",
             percent: mode.percent(used),
             color: meter_color(100.0 - used, status, COMPACT_ACCENT, ui.visuals().dark_mode),
