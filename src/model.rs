@@ -18,29 +18,122 @@ pub struct ProductUsage {
     pub used_percent: f32,
 }
 
-/// Prepaid money that pays for usage beyond the included quota, in USD cents.
+/// Unit for an [`ExtraCredit`] balance. Defaults to USD cents so older IPC
+/// snapshots without `unit` deserialize unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CreditUnit {
+    /// Currency minor units (e.g. USD cents: `code = "USD"`, `decimals = 2`).
+    Currency { code: String, decimals: u8 },
+    /// Unitless provider credits scaled by `10^decimals` (e.g. Codex credits).
+    Credits { decimals: u8 },
+}
+
+impl Default for CreditUnit {
+    fn default() -> Self {
+        Self::usd()
+    }
+}
+
+impl CreditUnit {
+    pub fn usd() -> Self {
+        Self::Currency {
+            code: "USD".into(),
+            decimals: 2,
+        }
+    }
+
+    pub fn format(&self, minor: u64) -> String {
+        match self {
+            Self::Currency { code, decimals } => format_currency(minor, code, *decimals),
+            Self::Credits { decimals } => format_credits(minor, *decimals),
+        }
+    }
+}
+
+/// Extra money or credits that pay for usage beyond the included quota.
 /// It is kept apart from `meters` so it never changes the remaining quota.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtraCredit {
     pub left_cents: Option<u64>,
     pub spent_this_month_cents: Option<u64>,
+    #[serde(default)]
+    pub unit: CreditUnit,
+    #[serde(default)]
+    pub unlimited: bool,
 }
 
 impl ExtraCredit {
-    /// `None` when there is neither a balance nor spending to show.
+    /// USD-cents extra credit. `None` when there is neither a balance nor
+    /// spending to show.
     pub fn new(left_cents: Option<u64>, spent_this_month_cents: Option<u64>) -> Option<Self> {
+        Self::with_unit(CreditUnit::usd(), left_cents, spent_this_month_cents)
+    }
+
+    /// Extra credit in an explicit currency (`code`, `decimals`). `None` when
+    /// there is neither a balance nor spending to show.
+    pub fn with_currency(
+        code: impl Into<String>,
+        decimals: u8,
+        left_minor: Option<u64>,
+        spent_this_month_minor: Option<u64>,
+    ) -> Option<Self> {
+        let code = code.into().trim().to_ascii_uppercase();
+        if code.is_empty() {
+            return None;
+        }
+        Self::with_unit(
+            CreditUnit::Currency {
+                code,
+                decimals: decimals.min(6),
+            },
+            left_minor,
+            spent_this_month_minor,
+        )
+    }
+
+    /// Unitless provider credits (e.g. Codex credits). `None` when zero.
+    pub fn credits(left_scaled: u64, decimals: u8) -> Option<Self> {
+        Self::with_unit(
+            CreditUnit::Credits {
+                decimals: decimals.min(6),
+            },
+            Some(left_scaled),
+            None,
+        )
+    }
+
+    /// Explicitly reported unlimited extra credits.
+    pub fn unlimited() -> Self {
+        Self {
+            left_cents: None,
+            spent_this_month_cents: None,
+            unit: CreditUnit::Credits { decimals: 0 },
+            unlimited: true,
+        }
+    }
+
+    fn with_unit(
+        unit: CreditUnit,
+        left_cents: Option<u64>,
+        spent_this_month_cents: Option<u64>,
+    ) -> Option<Self> {
         [left_cents, spent_this_month_cents]
             .iter()
-            .any(|cents| cents.is_some_and(|cents| cents > 0))
+            .any(|minor| minor.is_some_and(|minor| minor > 0))
             .then_some(Self {
                 left_cents,
                 spent_this_month_cents,
+                unit,
+                unlimited: false,
             })
     }
 
     /// Credit available this month: what is left plus what was spent. Unknown
-    /// unless both amounts are reported.
+    /// unless both amounts are reported (and not unlimited).
     pub fn total_cents(&self) -> Option<u64> {
+        if self.unlimited {
+            return None;
+        }
         self.left_cents?
             .checked_add(self.spent_this_month_cents?)
             .filter(|total| *total > 0)
@@ -51,19 +144,75 @@ impl ExtraCredit {
         Some((self.spent_this_month_cents? as f64 / total as f64 * 100.0) as f32)
     }
 
+    pub fn format_amount(&self, minor: u64) -> String {
+        self.unit.format(minor)
+    }
+
     pub fn amounts_label(&self) -> String {
-        let left = self.left_cents.map(|c| format!("{} left", dollars(c)));
+        if self.unlimited {
+            return "Unlimited".into();
+        }
+        let left = self
+            .left_cents
+            .map(|c| format!("{} left", self.format_amount(c)));
         let spent = self
             .spent_this_month_cents
             .filter(|cents| *cents > 0)
-            .map(|c| format!("{} spent this month", dollars(c)));
+            .map(|c| format!("{} spent this month", self.format_amount(c)));
         let parts: Vec<_> = left.into_iter().chain(spent).collect();
         parts.join(" · ")
     }
 }
 
 pub fn dollars(cents: u64) -> String {
-    format!("${}.{:02}", cents / 100, cents % 100)
+    format_currency(cents, "USD", 2)
+}
+
+fn format_scaled_fixed(minor: u64, decimals: u8) -> String {
+    let decimals = decimals.min(6);
+    if decimals == 0 {
+        return minor.to_string();
+    }
+    let scale = 10_u64.pow(decimals as u32);
+    format!(
+        "{}.{:0width$}",
+        minor / scale,
+        minor % scale,
+        width = decimals as usize
+    )
+}
+
+fn format_currency(minor: u64, code: &str, decimals: u8) -> String {
+    let amount = format_scaled_fixed(minor, decimals);
+    match code {
+        "USD" => format!("${amount}"),
+        "EUR" => format!("€{amount}"),
+        "GBP" => format!("£{amount}"),
+        "JPY" => format!("¥{amount}"),
+        _ => format!("{amount} {code}"),
+    }
+}
+
+fn format_credits(minor: u64, decimals: u8) -> String {
+    let decimals = decimals.min(6);
+    let (amount, is_one) = if decimals == 0 {
+        (minor.to_string(), minor == 1)
+    } else {
+        let scale = 10_u64.pow(decimals as u32);
+        let whole = minor / scale;
+        let frac = minor % scale;
+        if frac == 0 {
+            (whole.to_string(), whole == 1)
+        } else {
+            let formatted = format!("{whole}.{:0width$}", frac, width = decimals as usize);
+            (formatted.trim_end_matches('0').to_owned(), false)
+        }
+    };
+    if is_one {
+        format!("{amount} credit")
+    } else {
+        format!("{amount} credits")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +523,55 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn extra_credit_supports_currencies_unitless_credits_unlimited_and_legacy_ipc() {
+        let legacy: ExtraCredit =
+            serde_json::from_value(json!({"left_cents": 1250, "spent_this_month_cents": 705}))
+                .unwrap();
+        assert_eq!(legacy, ExtraCredit::new(Some(1250), Some(705)).unwrap());
+        assert_eq!(legacy.amounts_label(), "$12.50 left · $7.05 spent this month");
+
+        let eur = ExtraCredit::with_currency("eur", 2, Some(2500), Some(500)).unwrap();
+        assert_eq!(eur.format_amount(2500), "€25.00");
+        assert_eq!(eur.amounts_label(), "€25.00 left · €5.00 spent this month");
+        assert_eq!(eur.total_cents(), Some(3000));
+
+        let gbp = ExtraCredit::with_currency("GBP", 2, Some(1050), None).unwrap();
+        assert_eq!(gbp.amounts_label(), "£10.50 left");
+
+        let jpy = ExtraCredit::with_currency("JPY", 0, Some(5000), Some(1000)).unwrap();
+        assert_eq!(jpy.amounts_label(), "¥5000 left · ¥1000 spent this month");
+
+        let cad = ExtraCredit::with_currency("CAD", 2, Some(1250), None).unwrap();
+        assert_eq!(cad.amounts_label(), "12.50 CAD left");
+
+        assert_eq!(ExtraCredit::with_currency(" ", 2, Some(100), None), None);
+        assert_eq!(ExtraCredit::with_currency("EUR", 2, Some(0), Some(0)), None);
+
+        assert_eq!(
+            ExtraCredit::credits(76676, 2).unwrap().amounts_label(),
+            "766.76 credits left"
+        );
+        assert_eq!(
+            ExtraCredit::credits(76650, 2).unwrap().amounts_label(),
+            "766.5 credits left"
+        );
+        assert_eq!(
+            ExtraCredit::credits(10000, 2).unwrap().amounts_label(),
+            "100 credits left"
+        );
+        assert_eq!(
+            ExtraCredit::credits(100, 2).unwrap().amounts_label(),
+            "1 credit left"
+        );
+        assert_eq!(ExtraCredit::credits(0, 2), None);
+
+        let unlimited = ExtraCredit::unlimited();
+        assert_eq!(unlimited.amounts_label(), "Unlimited");
+        assert_eq!(unlimited.total_cents(), None);
+        assert_eq!(unlimited.used_percent(), None);
     }
 
     #[test]

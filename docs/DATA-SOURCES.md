@@ -145,8 +145,21 @@ Notes:
   window: `display_name` and `percent_of_limit` (share of the limit, unlike
   `percent`, which is the share of what was used). Unused products and rows
   without a name or share are skipped. Attribution is never a quota meter.
-- Billing and unrecognised codename fields (`extra_usage`, `spend`, e.g.
-  `nimbus_quill`) are ignored and never emitted as quota meters.
+- Subscription extra usage / usage credits are parsed into `extra_credit` (never
+  emitted as quota meters, and hidden when disabled or zero so they take no
+  screen space): structured minor-unit money objects from `spend`
+  (`used`/`spent`, `limit`/`cap`, `balance` with `amount_minor`, `currency`,
+  `exponent`), falling back to `extra_usage` (`is_enabled`, `used_credits`,
+  `monthly_limit`, `currency`, `decimal_places`), plus an optional fail-soft
+  read of `GET /api/oauth/organizations/:orgUUID/prepaid/credits` when
+  `/api/oauth/profile` supplies `organization.uuid` and `spend.balance` is null.
+  Disabled limits are ignored, and amounts in different currencies are never
+  combined. Live captures confirmed the disabled/zero shapes of `spend`,
+  `extra_usage`, and `/prepaid/credits`; enabled non-zero shapes are covered by
+  unit tests. Note that Claude Console / Platform promotional API credits
+  (`platform.claude.com`) belong to a separate Console organization and are not
+  exposed to Claude Code's OAuth token. Unrecognised codename fields (e.g.
+  `nimbus_quill`) remain ignored.
 
 ---
 
@@ -165,6 +178,12 @@ Notes:
 
 - `wham` is the ChatGPT backend's internal usage surface. This is the single most
   volatile endpoint in the set; expect it to move.
+- `credits` (`has_credits`, `unlimited`, `balance`) is parsed into unitless
+  `extra_credit` (`N credits left`, or `Unlimited` when `unlimited: true`) and
+  kept apart from quota meters. When `has_credits` is false (or `balance` is
+  zero/absent/`<redacted>`), `extra_credit` is omitted so it occupies no screen
+  space. Live captures confirmed the empty `has_credits: false` shape; positive
+  and unlimited balances are covered by unit tests.
 
 ---
 

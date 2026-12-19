@@ -971,3 +971,79 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
         assert_eq!(provider.tightest_meter().unwrap().label, "5h");
     }
 }
+
+#[test]
+fn extra_credit_renders_currencies_and_credits_and_takes_zero_space_when_empty() {
+    let _clock = frozen_quota_clock();
+    let render_card = |credit: Option<token_ashtray::model::ExtraCredit>, mode: QuotaDisplayMode| {
+        let ctx = Context::default();
+        configure_visuals(&ctx);
+        ctx.enable_accesskit();
+        let mut provider = card(25.0);
+        provider.extra_credit = credit;
+        let mut input = accessibility_input();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(360.0, 500.0),
+        ));
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_board(
+                    ui,
+                    "Token Ashtray",
+                    &[provider.clone()],
+                    &BoardPreferences {
+                        quota_display_mode: mode,
+                        ..Default::default()
+                    },
+                    false,
+                    &mut false,
+                    &mut false,
+                );
+            });
+        });
+        let all = shapes(&output);
+        let card_fill = palette(&ctx).surface;
+        let card_height = all
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill == card_fill && r.rect.width() > 100.0 => {
+                    Some(r.rect.height())
+                }
+                _ => None,
+            })
+            .expect("rendered card frame");
+        let texts: Vec<String> = all
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) if !is_value_outline(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        (texts, card_height)
+    };
+
+    let (empty_texts, empty_height) = render_card(None, QuotaDisplayMode::Remaining);
+    assert!(
+        !empty_texts.iter().any(|t| t.contains("Extra credit")),
+        "absent extra credit must not render a label: {empty_texts:?}"
+    );
+
+    let eur = token_ashtray::model::ExtraCredit::with_currency("EUR", 2, Some(2500), Some(500));
+    let (eur_texts, eur_height) = render_card(eur.clone(), QuotaDisplayMode::Remaining);
+    assert!(eur_texts.iter().any(|t| t == "Extra credit"));
+    assert!(eur_texts.iter().any(|t| t == "€25.00 of €30.00"));
+    assert!(eur_height > empty_height);
+
+    let (eur_used_texts, _) = render_card(eur, QuotaDisplayMode::Used);
+    assert!(eur_used_texts.iter().any(|t| t == "€5.00 of €30.00"));
+
+    let credits = token_ashtray::model::ExtraCredit::credits(76676, 2);
+    let (credits_texts, _) = render_card(credits, QuotaDisplayMode::Remaining);
+    assert!(
+        credits_texts
+            .iter()
+            .any(|t| t == "Extra credit: 766.76 credits left"),
+        "expected unitless credit text: {credits_texts:?}"
+    );
+}

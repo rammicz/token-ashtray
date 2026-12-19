@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{percent100, timestamp};
+use crate::model::{ExtraCredit, number, percent100, timestamp};
 pub struct Codex;
 const D: Descriptor = Descriptor {
     id: "codex",
@@ -75,9 +75,28 @@ impl Provider for Codex {
         Ok(Usage {
             meters,
             plan: string_at(payload, &["plan_type"]),
+            extra_credit: extra_credit(&payload["credits"]),
             ..Default::default()
         })
     }
+}
+
+/// Additional Codex credits beyond the included allowance, kept apart from
+/// `meters` so they never alter remaining quota. Returns `None` when absent or
+/// empty.
+fn extra_credit(credits: &Value) -> Option<ExtraCredit> {
+    if credits["unlimited"].as_bool() == Some(true) {
+        return Some(ExtraCredit::unlimited());
+    }
+    if credits["has_credits"].as_bool() != Some(true) {
+        return None;
+    }
+    let balance = number(&credits["balance"]).filter(|n| *n > 0.0)?;
+    let scaled = (balance * 100.0).round();
+    if scaled <= 0.0 || scaled > u64::MAX as f64 {
+        return None;
+    }
+    ExtraCredit::credits(scaled as u64, 2)
 }
 
 fn additional_name(item: &Value) -> &str {
@@ -531,5 +550,60 @@ mod tests {
             .unwrap();
         let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
         assert_eq!(labels, ["5h", "Weekly", "Code review 5h"]);
+    }
+
+    #[test]
+    fn extra_credits_parse_positive_and_unlimited_balances_and_hide_when_empty() {
+        let captured: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/codex.json")).unwrap();
+        assert_eq!(Codex.parse(&captured).unwrap().extra_credit, None);
+
+        let parse = |credits: Value| {
+            let usage = Codex
+                .parse(&serde_json::json!({
+                    "rate_limit": {"primary_window": {"used_percent": 100, "limit_window_seconds": 604800}},
+                    "credits": credits
+                }))
+                .unwrap();
+            assert_eq!(usage.meters.len(), 1);
+            assert_eq!(usage.meters[0].used_percent, 100.0);
+            usage.extra_credit
+        };
+
+        assert_eq!(
+            parse(serde_json::json!({"has_credits": true, "unlimited": false, "balance": "766.76"}))
+                .unwrap()
+                .amounts_label(),
+            "766.76 credits left"
+        );
+        assert_eq!(
+            parse(serde_json::json!({"has_credits": true, "unlimited": false, "balance": "61081.0898345000"}))
+                .unwrap()
+                .amounts_label(),
+            "61081.09 credits left"
+        );
+        assert_eq!(
+            parse(serde_json::json!({"has_credits": true, "unlimited": false, "balance": 100}))
+                .unwrap()
+                .amounts_label(),
+            "100 credits left"
+        );
+        assert_eq!(
+            parse(serde_json::json!({"has_credits": false, "unlimited": true, "balance": null}))
+                .unwrap()
+                .amounts_label(),
+            "Unlimited"
+        );
+
+        for empty in [
+            serde_json::json!(null),
+            serde_json::json!({"has_credits": false, "unlimited": false, "balance": "500"}),
+            serde_json::json!({"has_credits": true, "unlimited": false, "balance": "0"}),
+            serde_json::json!({"has_credits": true, "unlimited": false, "balance": -5}),
+            serde_json::json!({"has_credits": true, "unlimited": false, "balance": "<redacted>"}),
+            serde_json::json!({"has_credits": true, "unlimited": false, "balance": null}),
+        ] {
+            assert_eq!(parse(empty), None);
+        }
     }
 }
