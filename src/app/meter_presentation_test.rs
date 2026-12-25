@@ -207,7 +207,8 @@ fn meter_overlay_has_one_centered_value_and_contrast_through_the_fill_boundary()
             assert_eq!(gauges[0].1.numeric_value(), Some(f64::from(used)));
             if used == 100.0 {
                 assert_eq!(text(&output).lines().filter(|s| *s == "100%").count(), 1);
-                assert!(text(&output).contains("Allowance exhausted"));
+                assert!(!text(&output).contains("Allowance exhausted"));
+                assert!(accessibility_text(gauges[0].1).contains("Allowance exhausted"));
             }
         }
     }
@@ -339,7 +340,7 @@ fn presentation_board_keep_status_freshness_attribution_and_modes() {
             let visible = text(&output);
             assert!(
                 visible.contains("6d 23h")
-                    && visible.contains("Allowance exhausted")
+                    && !visible.contains("Allowance exhausted")
                     && visible.contains("Last updated 7m ago")
                     && visible.contains("Stale cached quota")
                     && visible.contains("Foreground requests")
@@ -1046,4 +1047,129 @@ fn extra_credit_renders_currencies_and_credits_and_takes_zero_space_when_empty()
             .any(|t| t == "Extra credit: 766.76 credits left"),
         "expected unitless credit text: {credits_texts:?}"
     );
+}
+
+#[test]
+fn live_exhausted_and_warning_meters_omit_visible_extra_caption_but_keep_accessible_detail() {
+    let _clock = frozen_quota_clock();
+    for (used, cue) in [
+        (100.0, "Allowance exhausted"),
+        (95.0, "Nearly exhausted"),
+        (80.0, "High usage"),
+    ] {
+        let ctx = Context::default();
+        configure_visuals(&ctx);
+        ctx.enable_accesskit();
+        let mut provider = card(used);
+        provider.meters.push(Meter {
+            label: "5h".into(),
+            used_percent: used,
+            resets_at: Some(quota_now() + time::Duration::hours(2)),
+        });
+        let primary_height = std::cell::Cell::new(0.0);
+        let expected_primary_height = std::cell::Cell::new(0.0);
+        let output = ctx.run(accessibility_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let layout = quota_row_layout(ui, &provider.meters[0], Status::Live, 300.0);
+                primary_height.set(layout.height());
+                expected_primary_height.set(layout.header_height + 4.0 + QUOTA_TRACK_HEIGHT);
+                draw_board(
+                    ui,
+                    "Token Ashtray",
+                    &[provider.clone()],
+                    &BoardPreferences {
+                        quota_display_mode: QuotaDisplayMode::Used,
+                        ..Default::default()
+                    },
+                    false,
+                    &mut false,
+                    &mut false,
+                );
+            });
+        });
+        assert_eq!(
+            primary_height.get(),
+            expected_primary_height.get(),
+            "live {used}% meter must allocate zero extra vertical height below the track"
+        );
+        let visible = text(&output);
+        assert!(
+            !visible.contains(cue),
+            "live {used}% meter must not render visible caption {cue:?}, got: {visible:?}"
+        );
+        let expected_color = meter_color(100.0 - used, Status::Live, 0, ctx.style().visuals.dark_mode);
+        let all = shapes(&output);
+        let track = all
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(r)
+                    if r.fill == palette(&ctx).outline && r.rect.height() == QUOTA_TRACK_HEIGHT =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("primary track");
+        assert!(
+            all.iter().any(|shape| match shape {
+                egui::Shape::Rect(r) => {
+                    r.fill == expected_color
+                        && r.rect.left() == track.left()
+                        && r.rect.top() == track.top()
+                        && r.rect.height() == track.height()
+                }
+                _ => false,
+            }),
+            "live {used}% meter keeps its severity fill color"
+        );
+        let nodes = accessibility_nodes(&output);
+        for label in ["Weekly:", "5h:"] {
+            assert!(
+                nodes.iter().any(|(_, node)| {
+                    let desc = accessibility_text(node);
+                    desc.starts_with(label) && desc.contains(cue)
+                }),
+                "accessible label for {label} keeps {cue:?}"
+            );
+        }
+    }
+
+    // Stale cards still show "Stale cached quota" visibly on the primary meter only.
+    let ctx = Context::default();
+    configure_visuals(&ctx);
+    ctx.enable_accesskit();
+    let mut stale = card(100.0);
+    stale.status = Status::Stale;
+    stale.meters.push(Meter {
+        label: "5h".into(),
+        used_percent: 100.0,
+        resets_at: Some(quota_now() + time::Duration::hours(2)),
+    });
+    let stale_extra_height = std::cell::Cell::new(0.0);
+    let output = ctx.run(accessibility_input(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let layout = quota_row_layout(ui, &stale.meters[0], Status::Stale, 300.0);
+            stale_extra_height.set(layout.height() - (layout.header_height + 4.0 + QUOTA_TRACK_HEIGHT));
+            draw_board(
+                ui,
+                "Token Ashtray",
+                &[stale.clone()],
+                &BoardPreferences::default(),
+                false,
+                &mut false,
+                &mut false,
+            );
+        });
+    });
+    assert!(
+        stale_extra_height.get() > 0.0,
+        "stale primary meter reserves space for its visible stale caption"
+    );
+    let visible = text(&output);
+    assert_eq!(
+        visible.matches("Stale cached quota").count(),
+        1,
+        "stale caption renders once on the primary meter only"
+    );
+    assert!(!visible.contains("Allowance exhausted"));
 }

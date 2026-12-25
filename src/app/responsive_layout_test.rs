@@ -173,9 +173,8 @@ fn responsive_cells_keep_order_bounds_and_every_title_detail_glyph() {
                     if let Some(reset) = meter.resets_at {
                         visible.push(reset_label(reset));
                     }
-                    let cue = quota_status(meter, card.status);
-                    if !cue.is_empty() && (index == main || card.status != Status::Stale) {
-                        visible.push(cue.to_owned());
+                    if index == main && card.status == Status::Stale {
+                        visible.push("Stale cached quota".to_owned());
                     }
                     for expected in visible {
                         let (painted, clip) = output

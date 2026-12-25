@@ -66,11 +66,13 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
 - The existing consumption thresholds remain: remaining <=25% warns, <=10% is
   critical. Normal windows retain the existing accent palette. Changing the
   display setting changes the number and extent, never consumption severity.
-  Visible High usage, Nearly exhausted and Allowance exhausted cues distinguish
-  those states without color. Stale cached quota is labelled and muted.
-- Row allocation measures the title/countdown, track and any visible status
-  message. Reset-only and numeric-scale rows reserve no space. Status messages
-  such as Allowance exhausted or Stale cached quota remain below the track;
+  High usage, Nearly exhausted and Allowance exhausted cues remain in hover
+  tooltips and AccessKit labels rather than adding a visible caption row below
+  live meter tracks. Stale cached quota remains visibly labelled and muted on
+  the primary meter.
+- Row allocation measures the title/countdown, track and any visible stale
+  message. Reset-only, live consumption-threshold and numeric-scale rows
+  reserve no space. Stale cached quota remains below the primary track;
   freshness remains a wrapping Last updated line when an age is available.
   Every meter fills the card width; equal provider cards remain.
 - Unavailable providers retain their error/reconnect reason; absent readings
