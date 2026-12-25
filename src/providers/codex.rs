@@ -109,7 +109,7 @@ fn additional_name(item: &Value) -> &str {
 }
 
 fn windows(value: &Value, prefix: &str) -> Vec<Meter> {
-    ["primary_window", "secondary_window"]
+    let mut entries: Vec<(Option<i64>, Meter)> = ["primary_window", "secondary_window"]
         .into_iter()
         .filter_map(|key| {
             let window = &value[key];
@@ -121,17 +121,23 @@ fn windows(value: &Value, prefix: &str) -> Vec<Meter> {
                 Some(n) => crate::model::duration_label(n),
                 None => key.replace('_', " "),
             };
-            Some(Meter {
-                label: format!("{prefix}{label}"),
-                used_percent,
-                resets_at: timestamp(&window["reset_at"]).or_else(|| {
-                    window["reset_after_seconds"]
-                        .as_i64()
-                        .map(|s| OffsetDateTime::now_utc() + time::Duration::seconds(s))
-                }),
-            })
+            Some((
+                seconds,
+                Meter {
+                    label: format!("{prefix}{label}"),
+                    used_percent,
+                    resets_at: timestamp(&window["reset_at"]).or_else(|| {
+                        window["reset_after_seconds"]
+                            .as_i64()
+                            .map(|s| OffsetDateTime::now_utc() + time::Duration::seconds(s))
+                    }),
+                },
+            ))
         })
-        .collect()
+        .collect();
+    entries
+        .sort_by_key(|(seconds, _)| (seconds.is_none(), std::cmp::Reverse(seconds.unwrap_or(0))));
+    entries.into_iter().map(|(_, meter)| meter).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -515,10 +521,10 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(usage.meters.len(), 2);
-        assert_eq!(usage.meters[0].label, "GPT-5.3-Codex-Spark 5h");
-        assert_eq!(usage.meters[1].label, "GPT-5.3-Codex-Spark Weekly");
-        assert_eq!(usage.meters[0].used_percent, 20.0);
-        assert_eq!(usage.meters[1].used_percent, 40.0);
+        assert_eq!(usage.meters[0].label, "GPT-5.3-Codex-Spark Weekly");
+        assert_eq!(usage.meters[1].label, "GPT-5.3-Codex-Spark 5h");
+        assert_eq!(usage.meters[0].used_percent, 40.0);
+        assert_eq!(usage.meters[1].used_percent, 20.0);
         assert!(usage.meters.iter().all(|meter| meter.resets_at.is_some()));
     }
 
@@ -549,7 +555,42 @@ mod tests {
             }))
             .unwrap();
         let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
-        assert_eq!(labels, ["5h", "Weekly", "Code review 5h"]);
+        assert_eq!(labels, ["Weekly", "5h", "Code review 5h"]);
+    }
+
+    #[test]
+    fn codex_sorts_windows_longest_first_within_each_group() {
+        let usage = Codex
+            .parse(&serde_json::json!({
+                "rate_limit": {
+                    "primary_window": {"used_percent": 90, "limit_window_seconds": 18000},
+                    "secondary_window": {"used_percent": 12, "limit_window_seconds": 604800}
+                },
+                "code_review_rate_limit": {
+                    "primary_window": {"used_percent": 5},
+                    "secondary_window": {"used_percent": 20, "limit_window_seconds": 18000}
+                },
+                "additional_rate_limits": [{
+                    "limit_name": "Spark",
+                    "rate_limit": {
+                        "primary_window": {"used_percent": 70, "limit_window_seconds": 18000},
+                        "secondary_window": {"used_percent": 10, "limit_window_seconds": 604800}
+                    }
+                }]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Weekly",
+                "5h",
+                "Code review 5h",
+                "Code review primary window",
+                "Spark Weekly",
+                "Spark 5h",
+            ]
+        );
     }
 
     #[test]

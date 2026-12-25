@@ -2906,23 +2906,20 @@ fn draw_card(
     }
 }
 
-/// One full-size meter for the tightest window, then a compact row per other
-/// window in reported order.
+/// One full-size meter for the card's fixed primary window (`meters[0]`), then
+/// a compact row per remaining window in fixed slice order.
 fn draw_quotas(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: QuotaDisplayMode) {
-    let Some(main) = card.tightest_meter_index() else {
+    let Some(meter) = card.meters.first() else {
         return;
     };
     let id = |index: usize| Id::new(("meter-gauge", &card.id, index));
-    let meter = &card.meters[main];
     let width = ui.available_width();
     let layout = quota_row_layout(ui, meter, status, width);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, layout.height()), egui::Sense::hover());
-    draw_quota_meter_layout(ui, meter, status, &card.link, id(main), rect, mode, layout);
-    for (index, meter) in card.meters.iter().enumerate() {
-        if index == main {
-            continue;
-        }
+    draw_quota_meter_layout(ui, meter, status, &card.link, id(0), rect, mode, layout);
+    for (offset, meter) in card.meters[1..].iter().enumerate() {
+        let index = offset + 1;
         let label = display_meter_label(&meter.label);
         let row = CompactRow {
             label: &label,

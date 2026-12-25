@@ -14,8 +14,10 @@ TOKEN_ASHTRAY_LAYOUT_RECEIPTS=/tmp/new-layout-geometry cargo test --locked --bin
 The receipts read actual card slots and meter interaction rectangles from the
 real renderer at 360 and 1,000 logical points, for the main board.
 Tests also inspect complete painted title/detail glyphs, containment, order,
-non-overlap, full-width meters with the tightest window first, and focus/usage
-activation while resizing.
+non-overlap, full-width meters with the fixed primary window first (`meters[0]`,
+the longest/highest limit) regardless of current usage, and focus/usage
+activation while resizing. The tray indicator independently reports the
+tightest window.
 
 Capture an already-built application in a disposable Ubuntu 22.04 GNOME X11
 desktop:

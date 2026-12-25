@@ -28,9 +28,11 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
 
 ## Applied rules
 
-- A card has one full-size meter: the tightest window, the same one the tray
-  uses. The first reported window wins a tie. Every other window is a compact
-  row below it, in reported order.
+- A card's full-size main meter is always its fixed first/primary window
+  (`meters[0]`, the provider's longest/highest limit). Every other window stays
+  in fixed compact row order underneath regardless of current usage. The tray
+  indicator independently reports the tightest window (with the first reported
+  window winning a tie).
 - A compact row puts the 12-point name, the centered percentage and the
   countdown on one line above a 3-point track. A long name first pushes the
   percentage right, then wraps. Compact rows follow the display preference and

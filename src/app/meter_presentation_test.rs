@@ -858,14 +858,14 @@ fn sanitized_meter_titles_tooltips_and_remaining_mode_stay_consistent_and_fit_on
 }
 
 #[test]
-fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
+fn card_has_one_main_meter_for_the_first_window_and_one_line_compact_rows() {
     let _clock = frozen_quota_clock();
     for mode in [QuotaDisplayMode::Used, QuotaDisplayMode::Remaining] {
         let ctx = Context::default();
         configure_visuals(&ctx);
         ctx.enable_accesskit();
         let mut provider = card(0.0);
-        provider.meters = [("5h", 10.0), ("Weekly", 60.0), ("Claude / GPT · 5h", 30.0)]
+        provider.meters = [("Weekly", 60.0), ("5h", 10.0), ("Claude / GPT · 5h", 30.0)]
             .map(|(label, used_percent)| Meter {
                 label: label.into(),
                 used_percent,
@@ -924,7 +924,7 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
                 .unwrap_or_else(|| panic!("missing {expected}"))
         };
         let main = tracks(QUOTA_TRACK_HEIGHT);
-        assert_eq!(main.len(), 1, "only the tightest window is full size");
+        assert_eq!(main.len(), 1, "only meters[0] is full size");
         assert!(main[0].contains_rect(find(&mode.percent_label(60.0))));
         let compact = tracks(COMPACT_TRACK_HEIGHT);
         assert_eq!(compact.len(), 4, "two windows, credit and one product");
@@ -967,9 +967,87 @@ fn card_has_one_main_meter_for_the_tightest_window_and_one_line_compact_rows() {
             );
             assert!(label.right() < value.left() && value.bottom() < track.top());
         }
-        // Equal shares keep the provider's first window as the main meter.
+        // Equal shares keep the provider's first window as the tightest meter.
         provider.meters.iter_mut().for_each(|m| m.used_percent = 0.0);
-        assert_eq!(provider.tightest_meter().unwrap().label, "5h");
+        assert_eq!(provider.tightest_meter().unwrap().label, "Weekly");
+    }
+}
+
+#[test]
+fn card_keeps_fixed_meter_order_even_when_shorter_window_has_higher_usage() {
+    let _clock = frozen_quota_clock();
+    for mode in [QuotaDisplayMode::Used, QuotaDisplayMode::Remaining] {
+        let ctx = Context::default();
+        configure_visuals(&ctx);
+        ctx.enable_accesskit();
+        let mut provider = card(0.0);
+        provider.meters = [("Weekly", 12.0), ("5h", 92.0), ("Opus weekly", 55.0)]
+            .map(|(label, used_percent)| Meter {
+                label: label.into(),
+                used_percent,
+                resets_at: Some(quota_now() + time::Duration::hours(2)),
+            })
+            .into();
+        let mut input = accessibility_input();
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            egui::vec2(360.0, 950.0),
+        ));
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_board(
+                    ui,
+                    "Token Ashtray",
+                    &[provider.clone()],
+                    &BoardPreferences {
+                        quota_display_mode: mode,
+                        ..Default::default()
+                    },
+                    false,
+                    &mut false,
+                    &mut false,
+                );
+            });
+        });
+        let all = shapes(&output);
+        let outline = palette(&ctx).outline;
+        let tracks = |height: f32| -> Vec<egui::Rect> {
+            all.iter()
+                .filter_map(|shape| match shape {
+                    egui::Shape::Rect(r) if r.fill == outline && r.rect.height() == height => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let find = |expected: &str| {
+            all.iter()
+                .find_map(|shape| match shape {
+                    egui::Shape::Text(t)
+                        if t.galley.job.text == expected && !is_value_outline(t) =>
+                    {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {expected}"))
+        };
+        let main = tracks(QUOTA_TRACK_HEIGHT);
+        assert_eq!(main.len(), 1, "only meters[0] is full size");
+        assert!(
+            main[0].contains_rect(find(&mode.percent_label(12.0))),
+            "meters[0] (Weekly, 12%) stays the main meter even when 5h is 92% ({mode:?})"
+        );
+        let compact = tracks(COMPACT_TRACK_HEIGHT);
+        assert_eq!(compact.len(), 2, "meters[1..] render as compact rows");
+        let five_h = find("5h");
+        let opus = find("Opus weekly");
+        assert!(five_h.top() >= main[0].bottom(), "5h follows Weekly");
+        assert!(opus.top() >= compact[0].bottom(), "Opus weekly follows 5h");
+        // Tray still reports the tightest window (5h at 92%).
+        let snapshot = local_tray_snapshot(&[provider], &BoardPreferences::default());
+        assert_eq!(snapshot.providers[0].used, Some(92.0));
     }
 }
 

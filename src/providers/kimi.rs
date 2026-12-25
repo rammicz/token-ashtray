@@ -117,8 +117,10 @@ impl Provider for Kimi {
                 .and_then(Value::as_array)
                 .filter(|array| !array.is_empty())
         }) {
+            let mut ranked = Vec::new();
             for (i, item) in items.iter().enumerate() {
                 let label = kimi_window_label(item, i);
+                let duration_seconds = kimi_window_seconds(item, &label);
                 let detail = item
                     .get("detail")
                     .filter(|value| value.is_object())
@@ -127,9 +129,13 @@ impl Provider for Kimi {
                     if meter.resets_at.is_none() && !std::ptr::eq(detail, item) {
                         meter.resets_at = kimi_resets_at(item);
                     }
-                    meters.push(meter);
+                    ranked.push((duration_seconds, meter));
                 }
             }
+            ranked.sort_by_key(|(seconds, _)| {
+                (seconds.is_none(), std::cmp::Reverse(seconds.unwrap_or(0)))
+            });
+            meters.extend(ranked.into_iter().map(|(_, meter)| meter));
         }
         if meters.is_empty() {
             return Err(D.invalid());
@@ -140,6 +146,33 @@ impl Provider for Kimi {
                 .or_else(|| string_at(payload, &["plan", "plan_name"])),
             ..Default::default()
         })
+    }
+}
+fn kimi_window_seconds(item: &Value, label: &str) -> Option<i64> {
+    if let (Some(duration), Some(unit)) = (
+        item["window"]["duration"].as_i64(),
+        item["window"]["timeUnit"].as_str(),
+    ) && duration > 0
+    {
+        let unit_seconds = match unit.trim().to_ascii_uppercase().as_str() {
+            "MONTH" | "MONTHS" => Some(30 * 86_400),
+            "WEEK" | "WEEKS" => Some(7 * 86_400),
+            "DAY" | "DAYS" => Some(86_400),
+            "HOUR" | "HOURS" => Some(3_600),
+            "MINUTE" | "MINUTES" => Some(60),
+            "SECOND" | "SECONDS" => Some(1),
+            _ => None,
+        };
+        if let Some(scale) = unit_seconds {
+            return duration.checked_mul(scale);
+        }
+    }
+    match label.trim().to_ascii_lowercase().as_str() {
+        "monthly" => Some(30 * 86_400),
+        "weekly" => Some(7 * 86_400),
+        "daily" => Some(86_400),
+        "5h" => Some(5 * 3_600),
+        _ => None,
     }
 }
 fn kimi_window_label(item: &Value, index: usize) -> String {
@@ -440,11 +473,11 @@ mod tests {
         assert_eq!(usage.meters[0].label, "Total");
         assert_eq!(usage.meters[0].used_percent, 1.0);
         assert!(usage.meters[0].resets_at.is_some());
-        assert_eq!(usage.meters[1].label, "Burst");
-        assert_eq!(usage.meters[1].used_percent, 42.5);
-        assert_eq!(usage.meters[2].label, "Weekly");
-        assert_eq!(usage.meters[2].used_percent, 75.0);
-        assert!(usage.meters[2].resets_at.is_some());
+        assert_eq!(usage.meters[1].label, "Weekly");
+        assert_eq!(usage.meters[1].used_percent, 75.0);
+        assert!(usage.meters[1].resets_at.is_some());
+        assert_eq!(usage.meters[2].label, "Burst");
+        assert_eq!(usage.meters[2].used_percent, 42.5);
         assert_eq!(usage.meters[3].label, "Fresh");
         assert_eq!(usage.meters[3].used_percent, 0.0);
 
@@ -541,7 +574,39 @@ mod tests {
         let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["5h", "3h", "1d", "30m", "Burst", "Coding", "Window 7"]
+            ["1d", "5h", "3h", "30m", "Burst", "Coding", "Window 7"]
+        );
+    }
+
+    #[test]
+    fn kimi_keeps_total_first_and_sorts_limits_longest_first() {
+        let usage = Kimi
+            .parse(&json!({
+                "usage": {"used_percent": 5},
+                "limits": [
+                    {"name": "Burst", "detail": {"used_percent": 10}},
+                    {"detail": {"used_percent": 90}, "window": {"duration": 5, "timeUnit": "HOUR"}},
+                    {"name": "Daily", "detail": {"used_percent": 30}},
+                    {"detail": {"used_percent": 15}, "window": {"duration": 1, "timeUnit": "DAY"}},
+                    {"name": "Weekly", "detail": {"used_percent": 20}},
+                    {"name": "Monthly", "detail": {"used_percent": 25}},
+                    {"name": "Unknown 2", "detail": {"used_percent": 40}}
+                ]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Total",
+                "Monthly",
+                "Weekly",
+                "Daily",
+                "1d",
+                "5h",
+                "Burst",
+                "Unknown 2",
+            ]
         );
     }
 

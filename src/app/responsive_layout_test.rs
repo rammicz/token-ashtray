@@ -82,11 +82,11 @@ fn responsive_reference_board_has_two_equal_cards_with_full_width_meters() {
             "1000-point board needs two cards in its first row: {geometry}"
         );
         let meters = cards[0]["meters"].as_array().unwrap();
-        let compact = fixture_rect(&meters[0]["rect"]);
-        let main = fixture_rect(&meters[1]["rect"]);
+        let main = fixture_rect(&meters[0]["rect"]);
+        let compact = fixture_rect(&meters[1]["rect"]);
         assert!(
             main.bottom() <= compact.top() && compact.height() < main.height(),
-            "the tightest Antigravity window leads, the other is a compact row: {geometry}"
+            "the first Antigravity window leads, the other is a compact row: {geometry}"
         );
         assert!((compact.width() - main.width()).abs() < 0.1);
         let single = fixture_rect(&cards[1]["meters"][0]["rect"]);
@@ -155,14 +155,11 @@ fn responsive_cells_keep_order_bounds_and_every_title_detail_glyph() {
                     .iter()
                     .map(|m| fixture_rect(&m["rect"]))
                     .collect();
-                let main = card.tightest_meter_index().unwrap();
-                let mut order: Vec<_> = (0..rects.len()).filter(|index| *index != main).collect();
-                order.insert(0, main);
                 assert!(
-                    order
+                    rects
                         .windows(2)
-                        .all(|pair| rects[pair[0]].bottom() <= rects[pair[1]].top()),
-                    "tightest window first, then reported order"
+                        .all(|pair| pair[0].bottom() <= pair[1].top()),
+                    "fixed meter slice order"
                 );
                 for (index, (meter, rect)) in card.meters.iter().zip(&rects).enumerate() {
                     assert!(outer.contains_rect(*rect), "meter remains in its card");
@@ -173,7 +170,7 @@ fn responsive_cells_keep_order_bounds_and_every_title_detail_glyph() {
                     if let Some(reset) = meter.resets_at {
                         visible.push(reset_label(reset));
                     }
-                    if index == main && card.status == Status::Stale {
+                    if index == 0 && card.status == Status::Stale {
                         visible.push("Stale cached quota".to_owned());
                     }
                     for expected in visible {
