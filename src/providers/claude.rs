@@ -251,10 +251,7 @@ fn money_object(value: &Value) -> Option<MoneyAmount> {
     let currency = clean_text(obj.get("currency"))
         .unwrap_or("USD")
         .to_ascii_uppercase();
-    let decimals = parse_decimals(
-        obj.get("exponent")
-            .or_else(|| obj.get("decimal_places")),
-    );
+    let decimals = parse_decimals(obj.get("exponent").or_else(|| obj.get("decimal_places")));
     Some(MoneyAmount {
         minor,
         currency,
@@ -1465,7 +1462,10 @@ mod tests {
         assert_eq!(credit.left_cents, Some(2500));
         assert_eq!(credit.spent_this_month_cents, Some(500));
         assert_eq!(credit.total_cents(), Some(3000));
-        assert_eq!(credit.amounts_label(), "€25.00 left · €5.00 spent this month");
+        assert_eq!(
+            credit.amounts_label(),
+            "€25.00 left · €5.00 spent this month"
+        );
     }
 
     #[tokio::test]
@@ -1486,7 +1486,10 @@ mod tests {
         .unwrap();
         let mut credentials = discover_at(path, &mut Vec::new()).unwrap();
 
-        let usage_srv = MockServer::spawn("/api/oauth/usage", vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)]);
+        let usage_srv = MockServer::spawn(
+            "/api/oauth/usage",
+            vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)],
+        );
         let profile_srv = MockServer::spawn(
             "/api/oauth/profile",
             vec![ScriptedReply::ok(
@@ -1524,13 +1527,13 @@ mod tests {
         );
         let usage = Claude.parse(&payload).unwrap();
         assert_eq!(usage.plan.as_deref(), Some("Ultra"));
-        assert_eq!(
-            usage.extra_credit.unwrap().amounts_label(),
-            "€15.00 left"
-        );
+        assert_eq!(usage.extra_credit.unwrap().amounts_label(), "€15.00 left");
 
         // Failing prepaid endpoint degrades cleanly without failing usage.
-        let usage_srv = MockServer::spawn("/api/oauth/usage", vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)]);
+        let usage_srv = MockServer::spawn(
+            "/api/oauth/usage",
+            vec![ScriptedReply::ok(CLAUDE_USAGE_JSON)],
+        );
         let profile_srv = MockServer::spawn(
             "/api/oauth/profile",
             vec![ScriptedReply::ok(
