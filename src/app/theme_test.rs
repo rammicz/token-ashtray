@@ -133,13 +133,10 @@ fn appearance_real_board_shapes_have_readable_light_dark_cards_meters_and_focus(
                 let prefs = BoardPreferences {
                     theme_preference: preference,
                     quota_display_mode: mode,
-                    primary: Some("codex".into()),
                     ..Default::default()
                 };
-                let focus = Id::new(("provider-primary", "codex"));
                 let mut output = None;
                 for _ in 0..2 {
-                    ctx.memory_mut(|m| m.request_focus(focus));
                     output = Some(ctx.run(input(view, scale, None), |ctx| {
                         egui::CentralPanel::default().show(ctx, |ui| {
                             draw_board(
@@ -256,7 +253,6 @@ fn appearance_real_board_shapes_have_readable_light_dark_cards_meters_and_focus(
                     contrast(fill.fill, card.fill) >= 3.0,
                     "quota color must read on its card"
                 );
-                assert!(painted.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.stroke.color == palette(&ctx).blue && rect.stroke.width == 1.0)), "real selected/focused primary outline missing");
                 assert!(painted.iter().any(|shape| matches!(shape, Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default())), "provider logo texture must survive");
             }
         }
@@ -476,4 +472,52 @@ fn appearance_severity_boundaries_match_chart_contract_in_both_palettes() {
             }
         }
     }
+}
+
+#[test]
+fn board_cards_and_unavailable_rows_do_not_render_dead_primary_star_button() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    configure_visuals(&ctx);
+    theme::Appearance::default().apply(&ctx, ThemePreference::Dark);
+    let view = ViewportId::ROOT;
+    let prefs = BoardPreferences::default();
+    let unavailable = ProviderCard {
+        id: "cursor".into(),
+        short_name: "Cursor".into(),
+        status: Status::Reconnect,
+        detail: "Sign in required".into(),
+        meters: Vec::new(),
+        ..provider()
+    };
+    let cards = [provider(), unavailable];
+    let output = ctx.run(input(view, 1.0, None), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            draw_board(
+                ui,
+                "Token Ashtray",
+                &cards,
+                &prefs,
+                false,
+                &mut false,
+                &mut false,
+            );
+        });
+    });
+    let labels: Vec<_> = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label())
+        .collect();
+    assert!(
+        !labels.iter().any(|label| {
+            let lower = label.to_ascii_lowercase();
+            lower.contains("primary provider")
+        }),
+        "board must not render dead primary star buttons, got labels: {labels:?}"
+    );
 }

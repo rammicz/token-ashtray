@@ -49,7 +49,6 @@ fn main() {
                     reset: None,
                 })
                 .collect(),
-            primary_remaining: cards.values().find_map(|card| card.remaining()),
             any_readable: cards.values().any(|card| card.remaining().is_some()),
             ..Default::default()
         };

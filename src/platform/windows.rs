@@ -62,7 +62,7 @@ impl Tray {
             .with_tooltip("Token Ashtray — loading provider data")
             .with_menu(Box::new(menu))
             .with_icon(
-                Icon::from_rgba(ashtray_rgba(icon_size, None), icon_size, icon_size)
+                Icon::from_rgba(ashtray_rgba(icon_size), icon_size, icon_size)
                     .map_err(|e| e.to_string())?,
             )
             .build()

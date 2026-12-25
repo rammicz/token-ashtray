@@ -68,11 +68,11 @@ board, restoring it if minimized, and starts nothing new. A login start finds
 the running app and exits silently. On Wayland the compositor decides whether
 an open board is raised or restored.
 
-Settings persist provider order, visibility, primary tray provider, polling
+Settings persist provider order, visibility, polling
 interval, board geometry, pin and compact mode.
 In the board **•••** menu, **Quota display** selects
 **Remaining** (the default) or **Used**. Numbers, gauge fills and tray tooltips
-change together using cached quota. Warning colors and tray burn still reflect
+change together using cached quota. Warning colors still reflect
 actual consumption; shared-product attribution always shows Used.
 The choice is saved as `board.quota_display_mode = "remaining"` or `"used"` in
 the existing per-user `config.toml`, so it survives restarts and executable
@@ -87,8 +87,7 @@ The tray offers refresh, the board, autostart, About and Quit.
 The board uses a responsive grid of quota gauges showing the selected meaning
 (**Remaining** by default) and reset times. Click a gauge to open the provider's
 usage page; when quota
-is unavailable, click its provider name. The star selects the tray's primary
-provider. Drag the dotted handle to preview swapping two panels while the other
+is unavailable, click its provider name. Drag the dotted handle to preview swapping two panels while the other
 panels stay in place. Release over another quota card or unavailable row in the
 same section to save the swapped order across restarts. Escape, releasing on the
 source panel or outside a valid target, or moving between the quota and

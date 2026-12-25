@@ -538,7 +538,6 @@ fn resize_and_scale_keep_long_named_settings_reachable_and_preserve_preferences(
     for scale in [1.0, 2.0] {
         let mut harness = MenuHarness::new(egui::vec2(800.0, 600.0), scale, true);
         harness.prefs.order = vec!["provider-4".into(), "provider-0".into()];
-        harness.prefs.primary = Some("provider-4".into());
         harness.prefs.refresh_secs = 900;
         harness.prefs.hidden.insert("provider-2".into());
         let before = harness.prefs.clone();
@@ -602,7 +601,6 @@ fn resize_and_scale_keep_long_named_settings_reachable_and_preserve_preferences(
         assert!(harness.compact);
         assert!(changed.action.changed);
         assert_eq!(harness.prefs.order, before.order);
-        assert_eq!(harness.prefs.primary, before.primary);
         assert_eq!(harness.prefs.refresh_secs, before.refresh_secs);
         assert_eq!(harness.prefs.quota_display_mode, before.quota_display_mode);
         assert!(harness.prefs.hidden.contains("provider-2"));
@@ -620,7 +618,6 @@ fn resize_and_scale_keep_long_named_settings_reachable_and_preserve_preferences(
         config.save().unwrap();
         let saved = ConfigStore::load_from(path);
         assert_eq!(saved.preferences().board.order, before.order);
-        assert_eq!(saved.preferences().board.primary, before.primary);
         assert_eq!(saved.preferences().board.refresh_secs, before.refresh_secs);
         assert_eq!(
             saved.preferences().board.quota_display_mode,

@@ -129,7 +129,7 @@ fn render_full_bleed(dst_size: u32) -> Vec<u8> {
 
 /// Official full-bleed application icon RGBA pixels for the tray with no extra
 /// status indicator overlay.
-pub fn ashtray_rgba(size: u32, _remaining: Option<f32>) -> Vec<u8> {
+pub fn ashtray_rgba(size: u32) -> Vec<u8> {
     static CACHE: OnceLock<Mutex<HashMap<u32, Vec<u8>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -146,32 +146,15 @@ mod tests {
     #[test]
     fn tray_icon_is_pure_official_icon_without_extra_indicators() {
         for size in [16, 20, 24, 32, 48, 64, 256] {
-            let base = ashtray_rgba(size, None);
+            let base = ashtray_rgba(size);
             assert_eq!(base.len(), (size * size * 4) as usize);
-            for state in [
-                Some(100.0),
-                Some(50.0),
-                Some(10.0),
-                Some(0.4),
-                Some(0.0),
-                Some(-1.0),
-                Some(101.0),
-                Some(f32::NAN),
-                Some(f32::INFINITY),
-            ] {
-                assert_eq!(
-                    ashtray_rgba(size, state),
-                    base,
-                    "{size}px: tray icon must stay the pure official icon for {state:?}"
-                );
-            }
         }
     }
 
     #[test]
     fn tray_icon_fills_vertical_canvas_tightly_at_every_tray_size() {
         for size in [16, 24, 32, 48] {
-            let rgba = ashtray_rgba(size, None);
+            let rgba = ashtray_rgba(size);
             let mut min_y = size;
             let mut max_y = 0u32;
             for y in 0..size {
