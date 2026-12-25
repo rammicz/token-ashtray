@@ -2930,11 +2930,8 @@ fn draw_quotas(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: Quo
             value: &mode.percent_label(meter.used_percent),
             trailing: &meter.resets_at.map(reset_label).unwrap_or_default(),
             // The card pill and main meter already show that the card is stale.
-            cue: if status == Status::Stale {
-                ""
-            } else {
-                quota_status(meter, status)
-            },
+            // Live consumption thresholds live in tooltip/AccessKit text only.
+            cue: "",
             percent: mode.percent(meter.used_percent),
             color: meter_color(
                 100.0 - meter.used_percent,
@@ -3172,7 +3169,12 @@ fn quota_row_layout(
         label.size().y + 4.0 + countdown_height
     };
     let status = ui.painter().layout(
-        quota_status(meter, status).into(),
+        if status == Status::Stale {
+            "Stale cached quota"
+        } else {
+            ""
+        }
+        .into(),
         egui::FontId::proportional(12.0),
         palette(ui.ctx()).secondary,
         width.max(1.0),
@@ -5121,9 +5123,9 @@ mod quota_display_tests {
             });
             let countdown = reset_label(provider.meters[0].resets_at.unwrap());
             let visible = text(&output);
-            assert!(visible.contains("Nearly exhausted"));
+            assert!(!visible.contains("Nearly exhausted"));
             assert!(!visible.contains("Resets in"));
-            for expected in [window, product, countdown.as_str(), "Nearly exhausted"] {
+            for expected in [window, product, countdown.as_str()] {
                 let painted = output
                     .shapes
                     .iter()
@@ -5342,10 +5344,15 @@ mod quota_display_tests {
                     } else {
                         ""
                     };
-                    if !cue.is_empty() {
+                    if status == Status::Stale {
                         assert!(
-                            text(&output).contains(cue),
-                            "consumption or stale state is visible without color or hover"
+                            text(&output).contains("Stale cached quota"),
+                            "stale state is visible without color or hover"
+                        );
+                    } else if !cue.is_empty() {
+                        assert!(
+                            !text(&output).contains(cue),
+                            "live consumption threshold caption stays out of the meter layout"
                         );
                     }
                 }
