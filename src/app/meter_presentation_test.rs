@@ -1173,3 +1173,217 @@ fn live_exhausted_and_warning_meters_omit_visible_extra_caption_but_keep_accessi
     );
     assert!(!visible.contains("Allowance exhausted"));
 }
+
+#[test]
+fn compact_rows_share_uniform_vertical_pitch_within_and_across_panels() {
+    let _clock = frozen_quota_clock();
+    let ctx = Context::default();
+    configure_visuals(&ctx);
+    let make_card = |id: &str, name: &str, credit: Option<token_ashtray::model::ExtraCredit>| {
+        let mut c = card(60.0);
+        c.id = id.into();
+        c.short_name = name.into();
+        c.meters.push(Meter {
+            label: "5h".into(),
+            used_percent: 20.0,
+            resets_at: Some(quota_now() + time::Duration::hours(2)),
+        });
+        c.meters.push(Meter {
+            label: "Daily".into(),
+            used_percent: 30.0,
+            resets_at: Some(quota_now() + time::Duration::hours(10)),
+        });
+        c.extra_credit = credit;
+        c.usage_breakdown = vec![
+            token_ashtray::model::ProductUsage {
+                label: "Code".into(),
+                used_percent: 40.0,
+            },
+            token_ashtray::model::ProductUsage {
+                label: "Chat".into(),
+                used_percent: 15.0,
+            },
+        ];
+        c
+    };
+    let providers = vec![
+        make_card(
+            "card-a",
+            "Claude",
+            token_ashtray::model::ExtraCredit::new(Some(7500), Some(2500)),
+        ),
+        make_card("card-b", "Codex", None),
+    ];
+    let mut input = accessibility_input();
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1040.0, 900.0),
+    ));
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            draw_board(
+                ui,
+                "Token Ashtray",
+                &providers,
+                &BoardPreferences::default(),
+                false,
+                &mut false,
+                &mut false,
+            );
+        });
+    });
+    let outline = palette(&ctx).outline;
+    let all = shapes(&output);
+    let tracks = |height: f32| -> Vec<egui::Rect> {
+        all.iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill == outline && r.rect.height() == height => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let primaries = tracks(QUOTA_TRACK_HEIGHT);
+    assert_eq!(primaries.len(), 2, "two side-by-side cards");
+    assert!(
+        (primaries[0].top() - primaries[1].top()).abs() < 0.01,
+        "primary tracks align across panels"
+    );
+    let split = (primaries[0].right() + primaries[1].left()) / 2.0;
+    let compacts = tracks(COMPACT_TRACK_HEIGHT);
+    let mut left: Vec<_> = compacts.iter().filter(|r| r.left() < split).copied().collect();
+    let mut right: Vec<_> = compacts.iter().filter(|r| r.left() > split).copied().collect();
+    left.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    right.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(left.len(), 5, "two windows, credit, and two products");
+    assert_eq!(right.len(), 4, "two windows and two products");
+
+    let pitch = left[1].top() - left[0].top();
+    for (idx, pair) in left.windows(2).enumerate() {
+        let delta = pair[1].top() - pair[0].top();
+        assert!(
+            (delta - pitch).abs() < 0.01,
+            "left card row {idx}..{} pitch {delta} != {pitch}",
+            idx + 1
+        );
+    }
+    for (idx, pair) in right.windows(2).enumerate() {
+        let delta = pair[1].top() - pair[0].top();
+        assert!(
+            (delta - pitch).abs() < 0.01,
+            "right card row {idx}..{} pitch {delta} != {pitch}",
+            idx + 1
+        );
+    }
+    for (idx, (a, b)) in left.iter().zip(right.iter()).enumerate() {
+        assert!(
+            (a.top() - b.top()).abs() < 0.01,
+            "row {idx} track Y differs across panels: {} vs {}",
+            a.top(),
+            b.top()
+        );
+    }
+}
+
+#[test]
+fn single_value_extra_credit_matches_compact_row_height_and_aligns_next_row() {
+    let _clock = frozen_quota_clock();
+    let ctx = Context::default();
+    configure_visuals(&ctx);
+    let make_card = |id: &str, name: &str, credit: Option<token_ashtray::model::ExtraCredit>| {
+        let mut c = card(60.0);
+        c.id = id.into();
+        c.short_name = name.into();
+        c.meters.push(Meter {
+            label: "5h".into(),
+            used_percent: 20.0,
+            resets_at: Some(quota_now() + time::Duration::hours(2)),
+        });
+        c.extra_credit = credit;
+        c.usage_breakdown = vec![token_ashtray::model::ProductUsage {
+            label: "Code".into(),
+            used_percent: 40.0,
+        }];
+        c
+    };
+    let providers = vec![
+        make_card(
+            "card-two",
+            "Claude",
+            token_ashtray::model::ExtraCredit::new(Some(7500), Some(2500)),
+        ),
+        make_card(
+            "card-one",
+            "Codex",
+            token_ashtray::model::ExtraCredit::credits(76676, 2),
+        ),
+    ];
+    let mut input = accessibility_input();
+    input.screen_rect = Some(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(1040.0, 900.0),
+    ));
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            draw_board(
+                ui,
+                "Token Ashtray",
+                &providers,
+                &BoardPreferences::default(),
+                false,
+                &mut false,
+                &mut false,
+            );
+        });
+    });
+    let outline = palette(&ctx).outline;
+    let all = shapes(&output);
+    let primaries: Vec<_> = all
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r) if r.fill == outline && r.rect.height() == QUOTA_TRACK_HEIGHT => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(primaries.len(), 2);
+    let split = (primaries[0].right() + primaries[1].left()) / 2.0;
+    let mut left: Vec<_> = all
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.fill == outline
+                    && r.rect.height() == COMPACT_TRACK_HEIGHT
+                    && r.rect.left() < split =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut right: Vec<_> = all
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.fill == outline
+                    && r.rect.height() == COMPACT_TRACK_HEIGHT
+                    && r.rect.left() > split =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    left.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    right.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(left.len(), 3, "5h, two-value credit, Code");
+    assert_eq!(right.len(), 2, "5h, Code (single-value credit has no track)");
+    assert!(
+        (left[2].top() - right[1].top()).abs() < 0.01,
+        "row after single-value Extra credit must align with row after two-value Extra credit: {} vs {}",
+        left[2].top(),
+        right[1].top()
+    );
+}

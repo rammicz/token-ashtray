@@ -2919,7 +2919,6 @@ fn draw_quotas(ui: &mut egui::Ui, card: &ProviderCard, status: Status, mode: Quo
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, layout.height()), egui::Sense::hover());
     draw_quota_meter_layout(ui, meter, status, &card.link, id(main), rect, mode, layout);
-    ui.add_space(4.0);
     for (index, meter) in card.meters.iter().enumerate() {
         if index == main {
             continue;
@@ -2966,14 +2965,27 @@ fn draw_extra_credit(
     const LABEL: &str = "Extra credit";
     let amounts = credit.amounts_label();
     let (Some(used), Some(total)) = (credit.used_percent(), credit.total_cents()) else {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(format!("{LABEL}: {amounts}"))
-                    .size(12.0)
-                    .color(palette(ui.ctx()).text),
-            )
-            .wrap(),
+        let colors = palette(ui.ctx());
+        let width = ui.available_width();
+        let font = egui::FontId::proportional(12.0);
+        let painter = ui.painter();
+        let min_height = painter
+            .layout_no_wrap("0%".into(), font.clone(), colors.text)
+            .size()
+            .y
+            + 3.0
+            + COMPACT_TRACK_HEIGHT;
+        let galley = painter.layout(
+            format!("{LABEL}: {amounts}"),
+            font,
+            colors.text,
+            width.max(1.0),
         );
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, galley.size().y.max(min_height)),
+            egui::Sense::hover(),
+        );
+        ui.painter().galley(rect.min, galley, colors.text);
         return;
     };
     let shown = match mode {
@@ -3197,7 +3209,6 @@ fn draw_usage_breakdown(
     mode: QuotaDisplayMode,
 ) {
     let window = card.breakdown_window.as_deref().unwrap_or("Shared");
-    ui.add_space(8.0);
     for (index, product) in card.usage_breakdown.iter().enumerate() {
         let value = QuotaDisplayMode::Used.percent_label(product.used_percent);
         let row = draw_compact_row(
