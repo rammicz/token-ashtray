@@ -180,8 +180,8 @@ impl Provider for Claude {
         let mut meters = Vec::new();
         let mut seen = HashSet::new();
         for (key, label) in [
-            ("five_hour", "5h"),
             ("seven_day", "Weekly"),
+            ("five_hour", "5h"),
             ("seven_day_opus", "Opus weekly"),
             ("seven_day_sonnet", "Sonnet weekly"),
             ("seven_day_oauth_apps", "OAuth apps weekly"),
@@ -200,6 +200,14 @@ impl Provider for Claude {
                     meters.push(meter);
                 }
             }
+        }
+        if let Some(weekly_index) = meters
+            .iter()
+            .position(|meter| meter.label.eq_ignore_ascii_case("Weekly"))
+            && weekly_index != 0
+        {
+            let weekly = meters.remove(weekly_index);
+            meters.insert(0, weekly);
         }
         if meters.is_empty() {
             return Err(D.invalid());
@@ -643,8 +651,11 @@ mod tests {
             serde_json::from_str(include_str!("../../tests/fixtures/claude.json")).unwrap();
         let usage = Claude.parse(&v).unwrap();
         assert_eq!(usage.meters.len(), 2);
-        assert_eq!(usage.meters[0].used_percent, 18.0);
+        assert_eq!(usage.meters[0].label, "Weekly");
+        assert_eq!(usage.meters[0].used_percent, 4.0);
         assert!(usage.meters[0].resets_at.is_some());
+        assert_eq!(usage.meters[1].label, "5h");
+        assert_eq!(usage.meters[1].used_percent, 18.0);
         assert!(
             Claude
                 .parse(&json!({"five_hour":{"utilization":null}}))
@@ -723,8 +734,8 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("5h", 18.0, true),
                 ("Weekly", 4.0, true),
+                ("5h", 18.0, true),
                 ("Haiku 4.5 weekly", 1.0, false),
                 ("claude-sonnet-4-5 weekly", 0.5, false),
                 ("Cowork weekly", 12.0, false),
@@ -764,8 +775,8 @@ mod tests {
         assert_eq!(
             summary,
             vec![
-                ("5h", 18.0),
                 ("Weekly", 4.0),
+                ("5h", 18.0),
                 ("Cowork weekly", 22.0),
                 ("Sonnet 4.5 weekly", 15.0),
             ]
@@ -1279,7 +1290,23 @@ mod tests {
             }))
             .unwrap();
         let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
-        assert_eq!(labels, ["5h", "Weekly", "Fable weekly"]);
+        assert_eq!(labels, ["Weekly", "5h", "Fable weekly"]);
+    }
+
+    #[test]
+    fn claude_places_weekly_before_5h_even_when_weekly_arrives_from_limits() {
+        let usage = Claude
+            .parse(&serde_json::json!({
+                "five_hour": {"utilization": 92.0},
+                "limits": [
+                    {"kind": "five_hour_scoped", "scope": "Opus", "percent": 30},
+                    {"kind": "weekly_all", "percent": 12},
+                    {"kind": "weekly_scoped", "scope": "Sonnet", "percent": 40}
+                ]
+            }))
+            .unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, ["Weekly", "5h", "Opus 5h", "Sonnet weekly"]);
     }
 
     #[test]
@@ -1302,10 +1329,10 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Weekly",
                 "5h",
                 "Opus 5h",
                 "Sonnet 5h",
-                "Weekly",
                 "Haiku weekly",
                 "Burst",
             ]

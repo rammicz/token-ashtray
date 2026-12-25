@@ -80,11 +80,14 @@ impl Provider for Antigravity {
                     .as_str()
                     .map(shorten_group_name)
                     .unwrap_or_default();
-                group["buckets"]
+                let mut group_meters: Vec<(u8, Meter)> = group["buckets"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(move |bucket| bucket_meter(&group_name, bucket))
+                    .filter_map(|bucket| bucket_meter(&group_name, bucket))
+                    .collect();
+                group_meters.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+                group_meters.into_iter().map(|(_, meter)| meter)
             })
             .collect();
         if meters.is_empty() {
@@ -166,6 +169,7 @@ fn canonical_window_label(raw: &str, match_prefix: bool) -> Option<&'static str>
         .collect();
     let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
     match refs.as_slice() {
+        ["monthly", rest @ ..] if rest.is_empty() || match_prefix => Some("Monthly"),
         ["weekly", rest @ ..] if rest.is_empty() || match_prefix => Some("Weekly"),
         ["five", "hour" | "hours", rest @ ..]
         | ["5", "hour" | "hours", rest @ ..]
@@ -176,6 +180,16 @@ fn canonical_window_label(raw: &str, match_prefix: bool) -> Option<&'static str>
         }
         ["daily" | "24h", rest @ ..] if rest.is_empty() || match_prefix => Some("Daily"),
         _ => None,
+    }
+}
+
+fn bucket_window_rank(window: &str) -> u8 {
+    match window {
+        "Monthly" => 4,
+        "Weekly" => 3,
+        "Daily" => 2,
+        "5h" => 1,
+        _ => 0,
     }
 }
 
@@ -194,25 +208,29 @@ fn normalize_bucket_window(bucket: &Value) -> Option<String> {
     (!sanitized.is_empty()).then_some(sanitized)
 }
 
-fn bucket_meter(group: &str, bucket: &Value) -> Option<Meter> {
+fn bucket_meter(group: &str, bucket: &Value) -> Option<(u8, Meter)> {
     // Only plain JSON numbers: a string or out-of-range value has no verified
     // meaning (unavailable, unlimited and similar states are unobserved).
     let remaining = bucket["remaining_fraction"]
         .as_f64()
         .filter(|fraction| (0.0..=1.0).contains(fraction))?;
     let window = normalize_bucket_window(bucket)?;
+    let rank = bucket_window_rank(&window);
     let label = if group.is_empty() {
         window
     } else {
         format!("{group} · {window}")
     };
-    Some(Meter {
-        label,
-        used_percent: ((1.0 - remaining) * 100.0) as f32,
-        resets_at: bucket["reset_time"]
-            .as_str()
-            .and_then(|reset| time::OffsetDateTime::parse(reset, &Rfc3339).ok()),
-    })
+    Some((
+        rank,
+        Meter {
+            label,
+            used_percent: ((1.0 - remaining) * 100.0) as f32,
+            resets_at: bucket["reset_time"]
+                .as_str()
+                .and_then(|reset| time::OffsetDateTime::parse(reset, &Rfc3339).ok()),
+        },
+    ))
 }
 
 fn discover_binary() -> Option<PathBuf> {
@@ -840,6 +858,42 @@ mod tests {
     }
 
     #[test]
+    fn buckets_are_sorted_longest_first_within_each_group() {
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"window": "custom_alpha", "name": "Alpha", "remaining_fraction": 0.9},
+                    {"window": "5h", "remaining_fraction": 0.1},
+                    {"window": "daily", "remaining_fraction": 0.5},
+                    {"window": "weekly", "remaining_fraction": 0.8},
+                    {"window": "monthly", "remaining_fraction": 0.7},
+                    {"window": "custom_beta", "name": "Beta", "remaining_fraction": 0.6}
+                ]},
+                {"name": "Claude and GPT Models", "buckets": [
+                    {"window": "5h", "remaining_fraction": 0.2},
+                    {"window": "weekly", "remaining_fraction": 0.9}
+                ]}
+            ]}}
+        });
+        let usage = Antigravity.parse(&payload).unwrap();
+        let labels: Vec<&str> = usage.meters.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Gemini · Monthly",
+                "Gemini · Weekly",
+                "Gemini · Daily",
+                "Gemini · 5h",
+                "Gemini · Alpha",
+                "Gemini · Beta",
+                "Claude / GPT · Weekly",
+                "Claude / GPT · 5h",
+            ]
+        );
+    }
+
+    #[test]
     fn non_success_or_other_command_is_rejected() {
         let mut payload = synthetic(serde_json::json!([
             {"window": "weekly", "remaining_fraction": 0.5}
@@ -1056,8 +1110,8 @@ mod tests {
             labels,
             [
                 "Gemini · Weekly",
-                "Gemini · 5h",
                 "Gemini · Daily",
+                "Gemini · 5h",
                 "Gemini · Burst",
                 "Claude / GPT · Weekly",
                 "Claude / GPT · 5h",
@@ -1089,10 +1143,10 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Models · 5h",
-                "Models · 5h",
-                "Models · 5h",
                 "Models · Daily",
+                "Models · 5h",
+                "Models · 5h",
+                "Models · 5h",
             ]
         );
     }
