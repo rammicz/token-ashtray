@@ -272,7 +272,7 @@ class SetupPreflight(unittest.TestCase):
         # No real application shortcut, autostart entry or provider profile is read.
         harness = r'''
 $ErrorActionPreference = 'Stop'
-$testRoot = $env:FIXTURE_ROOT
+$testRoot = [IO.Path]::GetFullPath($env:FIXTURE_ROOT)
 $registry = 'Software\TokenAshtraySetupTest-' + [guid]::NewGuid().ToString('N')
 $runPath = $registry + '\Run'
 $approvedPath = $registry + '\StartupApproved'
@@ -281,7 +281,7 @@ $source = $source.Replace('Software\Microsoft\Windows\CurrentVersion\Run', $runP
 $source = $source.Replace('Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', $approvedPath)
 $script = Join-Path $testRoot 'install-windows.ps1'
 [IO.File]::WriteAllText($script, $source)
-$destination = Join-Path $testRoot 'installed app'
+$destination = [IO.Path]::GetFullPath((Join-Path $testRoot 'installed app'))
 $binary = Join-Path $destination 'token-ashtray.exe'
 $shortcutPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Token Ashtray.lnk'
 try {
