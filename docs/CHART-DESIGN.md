@@ -77,8 +77,9 @@ wrap when needed; scrolling is preferable to ellipses or hover-only names.
   Every meter fills the card width; equal provider cards remain.
 - Unavailable providers retain their error/reconnect reason; absent readings
   do not become 0%.
-- Product attribution follows the quotas as compact rows after a small gap,
-  without a rule, title or caption. Every value is Used, and products have no
+- Product attribution follows the quotas as compact rows with the same uniform
+  row rhythm, without an extra gap, rule, title or caption. Every value is Used,
+  and products have no
   independent reset or quota. Attribution stays Used even when allowance windows
   show Remaining; only then does each row end with `used`. The tooltip and
   accessible name give the full meaning: the share of the shared quota (weekly
