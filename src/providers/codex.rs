@@ -571,9 +571,11 @@ mod tests {
         };
 
         assert_eq!(
-            parse(serde_json::json!({"has_credits": true, "unlimited": false, "balance": "766.76"}))
-                .unwrap()
-                .amounts_label(),
+            parse(
+                serde_json::json!({"has_credits": true, "unlimited": false, "balance": "766.76"})
+            )
+            .unwrap()
+            .amounts_label(),
             "766.76 credits left"
         );
         assert_eq!(

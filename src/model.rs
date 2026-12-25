@@ -531,7 +531,10 @@ mod tests {
             serde_json::from_value(json!({"left_cents": 1250, "spent_this_month_cents": 705}))
                 .unwrap();
         assert_eq!(legacy, ExtraCredit::new(Some(1250), Some(705)).unwrap());
-        assert_eq!(legacy.amounts_label(), "$12.50 left · $7.05 spent this month");
+        assert_eq!(
+            legacy.amounts_label(),
+            "$12.50 left · $7.05 spent this month"
+        );
 
         let eur = ExtraCredit::with_currency("eur", 2, Some(2500), Some(500)).unwrap();
         assert_eq!(eur.format_amount(2500), "€25.00");
