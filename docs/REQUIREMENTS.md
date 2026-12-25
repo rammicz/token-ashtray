@@ -107,19 +107,9 @@ for completeness".
 
 ### 4.1 Tray icon
 
-- A burning token resting in an ashtray. **The token burns down from its top as
-  the primary provider's remaining quota falls**: a full disc at 100%, a lower
-  half at 50%, a small live shard at 10%, and cold ash with no flame at zero.
-  Positive fractions retain a live ember. Geometry is intentionally coarser at
-  16 px; full, mid, low and exhausted still have different silhouettes.
-- The token and ember also go green (>50%), amber (>20–50%), then red (>0–20%).
-  Unknown quota uses a hollow crossed-out token with no flame; unavailable or
-  non-finite measurements must not look full or exhausted. Dark outlines and
-  pale rims preserve contrast on light and dark tray backgrounds at 16, 24, 32
-  and 48 px. The shared procedural renderer supplies native tray pixels, window
-  icons and the Windows EXE resource.
-- Artwork always represents actual **remaining** quota, independent of the
-  Used/Remaining display preference. Tooltip on hover: one line per provider,
+- Uses the official full-bleed Token Ashtray application icon at 16, 24, 32
+  and 48 px with no dynamic status overlays or burn level.
+- Tooltip on hover: one line per provider,
   e.g. `Name 42% Remaining · resets in 3d`, with the selected display meaning;
   unreadable providers are marked unavailable.
 - Left click: open the board as a normal window at its saved position and size,
@@ -148,7 +138,7 @@ window grows), and compact unavailable-provider rows. Keep settings and
 secondary actions out of each card's main data area. Remaining quota and reset
 times must be readable without hovering; stale/error states must remain
 explicit. Charts must support mouse and keyboard activation. Preserve drag
-ordering, primary selection, provider visibility, pin and compact controls.
+ordering, provider visibility, pin and compact controls.
 Use only provider-supplied windows and values; the reference does not authorize
 invented counts, plans, categories, history or navigation features.
 

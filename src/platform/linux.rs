@@ -82,7 +82,7 @@ mod quota_display_tests {
     }
 
     #[test]
-    fn sni_renders_primary_quota_at_every_advertised_size() {
+    fn sni_renders_official_icon_at_every_advertised_size() {
         let (sender, _) = mpsc::channel();
         let snapshot = Arc::new(RwLock::new(TraySnapshot {
             providers: vec![TrayProvider {
@@ -92,31 +92,23 @@ mod quota_display_tests {
             }],
             any_readable: true,
             quota_display_mode: QuotaDisplayMode::Used,
-            ..Default::default()
         }));
         let tray = StatusNotifierTray {
             sender,
             context: Context::default(),
-            snapshot: snapshot.clone(),
+            snapshot,
         };
-        for remaining in [Some(100.0), Some(50.0), Some(10.0), Some(0.0), None] {
-            snapshot.write().unwrap().primary_remaining = remaining;
-            let icons = tray.icon_pixmap();
-            assert_eq!(icons.len(), 4);
-            for (icon, size) in icons.iter().zip([16, 24, 32, 48]) {
-                assert_eq!((icon.width, icon.height), (size as i32, size as i32));
-                assert_eq!(icon.data.len(), (size * size * 4) as usize);
-                let rgba: Vec<_> = icon
-                    .data
-                    .chunks_exact(4)
-                    .flat_map(|argb| [argb[1], argb[2], argb[3], argb[0]])
-                    .collect();
-                assert_eq!(
-                    rgba,
-                    ashtray_rgba(size, remaining),
-                    "SNI must publish the primary remaining quota, even in Used mode"
-                );
-            }
+        let icons = tray.icon_pixmap();
+        assert_eq!(icons.len(), 4);
+        for (icon, size) in icons.iter().zip([16, 24, 32, 48]) {
+            assert_eq!((icon.width, icon.height), (size as i32, size as i32));
+            assert_eq!(icon.data.len(), (size * size * 4) as usize);
+            let rgba: Vec<_> = icon
+                .data
+                .chunks_exact(4)
+                .flat_map(|argb| [argb[1], argb[2], argb[3], argb[0]])
+                .collect();
+            assert_eq!(rgba, ashtray_rgba(size));
         }
     }
 
@@ -129,7 +121,6 @@ mod quota_display_tests {
                 used: Some(25.0),
                 reset: None,
             }],
-            primary_remaining: Some(75.0),
             any_readable: true,
             ..Default::default()
         }));
@@ -172,7 +163,7 @@ impl ksni::Tray for StatusNotifierTray {
         [16, 24, 32, 48]
             .into_iter()
             .map(|size| {
-                let rgba = ashtray_rgba(size, self.snapshot().primary_remaining);
+                let rgba = ashtray_rgba(size);
                 let (pixels, remainder) = rgba.as_chunks::<4>();
                 debug_assert!(remainder.is_empty());
                 let data = pixels

@@ -125,7 +125,6 @@ fn quota_display_mode<'de, D: serde::Deserializer<'de>>(
 pub struct BoardPreferences {
     pub order: Vec<String>,
     pub hidden: BTreeSet<String>,
-    pub primary: Option<String>,
     pub refresh_secs: u64,
     #[serde(deserialize_with = "quota_display_mode")]
     pub quota_display_mode: QuotaDisplayMode,
@@ -147,7 +146,6 @@ impl Default for BoardPreferences {
         Self {
             order: Vec::new(),
             hidden: BTreeSet::new(),
-            primary: None,
             refresh_secs: 300,
             quota_display_mode: QuotaDisplayMode::Remaining,
             columns: ColumnLayout::Auto,
@@ -337,7 +335,7 @@ fn migrate_legacy_panels(document: &mut DocumentMut) {
 }
 
 fn merge_unknown(old: &toml_edit::Table, new: &mut toml_edit::Table) {
-    // Optional known fields (primary, x, y) disappear from TOML when cleared.
+    // Legacy or optional known fields (primary, x, y) disappear from TOML when absent.
     // Their absence is intentional; only fields outside the schema survive.
     for (key, value) in old.iter() {
         if !matches!(key, "board" | "window") && !new.contains_key(key) {
@@ -459,7 +457,6 @@ mod tests {
             assert_eq!((prefs.window.width, prefs.window.height), (620.0, 700.0));
             assert!(prefs.window.pinned && prefs.window.compact);
             assert_eq!(prefs.board.order, ["codex", "claude"]);
-            assert_eq!(prefs.board.primary.as_deref(), Some("claude"));
             assert_eq!(prefs.board.refresh_secs, 720);
             assert_eq!(prefs.board.quota_display_mode, QuotaDisplayMode::Used);
             let saved = fs::read_to_string(&path)
@@ -666,7 +663,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(&path, "future = 7\n[board]\nfuture_board = 'kept'\n").unwrap();
         let mut store = ConfigStore::load_from(path.clone());
-        store.preferences_mut().board.primary = Some("claude".into());
+        store.preferences_mut().board.order = vec!["claude".into()];
         store.save().unwrap();
         let saved = fs::read_to_string(path).unwrap();
         assert!(saved.contains("future = 7"));
@@ -700,17 +697,39 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(&path, "[board]\nprimary = 'cursor'\nfuture_board = 'kept'\n[[panels]]\nid = 0\nx = 80.0\ny = 40.0\nfuture_panel = 'kept'\n").unwrap();
         let mut store = ConfigStore::load_from(path.clone());
-        store.preferences_mut().board.primary = None;
         store.preferences_mut().window.x = None;
         store.preferences_mut().window.y = None;
         store.save().unwrap();
         let restored = ConfigStore::load_from(path.clone());
-        assert_eq!(restored.preferences().board.primary, None);
         assert_eq!(restored.preferences().window.x, None);
         assert_eq!(restored.preferences().window.y, None);
         let text = fs::read_to_string(path).unwrap();
         assert!(text.contains("future_board"));
         assert!(text.contains("future_panel"));
+    }
+
+    #[test]
+    fn legacy_board_primary_key_in_config_is_ignored_without_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(
+            &path,
+            "[board]\nprimary = \"codex\"\norder = [\"codex\", \"claude\"]\nhidden = [\"grok\"]\nrefresh_secs = 600\nquota_display_mode = \"used\"\nfuture_board = \"kept\"\n",
+        )
+        .unwrap();
+        let mut store = ConfigStore::load_from(path.clone());
+        let board = &store.preferences().board;
+        assert_eq!(board.order, ["codex", "claude"]);
+        assert!(board.hidden.contains("grok"));
+        assert_eq!(board.refresh_secs, 600);
+        assert_eq!(board.quota_display_mode, QuotaDisplayMode::Used);
+        store.save().unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            !saved.contains("primary"),
+            "new saves must omit legacy board.primary, got:\n{saved}"
+        );
+        assert!(saved.contains("future_board = \"kept\""));
     }
 }
 
@@ -762,7 +781,6 @@ mod appearance_tests {
             assert_eq!(board.quota_display_mode, QuotaDisplayMode::Used);
             assert_eq!(board.order, ["codex", "claude"]);
             assert!(board.hidden.contains("grok"));
-            assert_eq!(board.primary.as_deref(), Some("codex"));
             assert!(store.preferences().window.pinned);
             store.save().unwrap();
             let source = fs::read_to_string(&path)
@@ -916,7 +934,6 @@ mod author_visit_tests {
             assert_eq!(p.theme_preference, ThemePreference::Light);
             assert_eq!(p.refresh_secs, 720);
             assert_eq!(p.quota_display_mode, QuotaDisplayMode::Used);
-            assert_eq!(p.primary.as_deref(), Some("codex"));
             assert!(p.hidden.contains("grok"));
             assert_eq!(p.order, ["codex"]);
             store.preferences_mut().board.author_youtube_visited = true;

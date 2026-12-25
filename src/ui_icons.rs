@@ -7,7 +7,6 @@ pub(super) enum Icon {
     Menu,
     Columns,
     Pin,
-    Primary,
     Compact,
     Drag,
 }
@@ -71,17 +70,6 @@ impl Icon {
                     stroke,
                 ));
                 line((8.0, 10.0), (8.0, 14.0));
-            }
-            Self::Primary => {
-                let points = (0..10)
-                    .map(|i| {
-                        let angle =
-                            -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                        let radius = if i % 2 == 0 { 6.0 } else { 2.8 };
-                        point(8.0 + radius * angle.cos(), 8.0 + radius * angle.sin())
-                    })
-                    .collect();
-                painter.add(egui::Shape::closed_line(points, stroke));
             }
             Self::Drag => {
                 for x in [5.0, 11.0] {

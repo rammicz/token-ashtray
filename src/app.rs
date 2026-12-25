@@ -537,7 +537,6 @@ struct BoardAction {
     compact_changed: bool,
     order: Option<Vec<String>>,
     hidden: Option<std::collections::BTreeSet<String>>,
-    primary: Option<Option<String>>,
     refresh_secs: Option<u64>,
     quota_display_mode: Option<QuotaDisplayMode>,
     columns: Option<ColumnLayout>,
@@ -1501,9 +1500,6 @@ fn apply_board_preferences(
     if let Some(hidden) = &action.hidden {
         next.hidden = hidden.clone();
     }
-    if let Some(primary) = &action.primary {
-        next.primary = primary.clone();
-    }
     if let Some(secs) = action.refresh_secs {
         next.refresh_secs = secs.max(60);
     }
@@ -1529,11 +1525,6 @@ fn local_tray_snapshot(cards: &[ProviderCard], prefs: &BoardPreferences) -> Tray
             .then(|| card.used())
             .flatten()
     };
-    let primary = prefs
-        .primary
-        .as_deref()
-        .and_then(|id| cards.iter().find(|card| card.id == id))
-        .or_else(|| cards.iter().find(|card| used(card).is_some()));
     TraySnapshot {
         providers: cards
             .iter()
@@ -1546,7 +1537,6 @@ fn local_tray_snapshot(cards: &[ProviderCard], prefs: &BoardPreferences) -> Tray
                     .map(reset_label),
             })
             .collect(),
-        primary_remaining: primary.and_then(used).map(|used| 100.0 - used),
         any_readable: cards.iter().any(|card| used(card).is_some()),
         quota_display_mode: prefs.quota_display_mode,
     }
@@ -2487,7 +2477,6 @@ fn draw_board_with_updates(
         ui,
         &available,
         prefs,
-        &mut action,
         preview.as_ref().filter(|_| !released),
         &mut slots,
     );
@@ -2504,7 +2493,6 @@ fn draw_board_with_updates(
                 ui,
                 card,
                 prefs,
-                &mut action,
                 preview.as_ref().filter(|_| !released),
                 &mut slots,
             );
@@ -2535,7 +2523,6 @@ fn draw_card_grid(
     ui: &mut egui::Ui,
     cards: &[&ProviderCard],
     prefs: &crate::config::BoardPreferences,
-    action: &mut BoardAction,
     preview: Option<&CardDragPreview>,
     slots: &mut Vec<DragSlot>,
 ) {
@@ -2551,7 +2538,7 @@ fn draw_card_grid(
                     egui::vec2(card_width, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        draw_card_slot(ui, card, prefs, action, preview, slots);
+                        draw_card_slot(ui, card, prefs, preview, slots);
                     },
                 );
             }
@@ -2564,7 +2551,6 @@ fn draw_card_slot(
     ui: &mut egui::Ui,
     card: &ProviderCard,
     prefs: &crate::config::BoardPreferences,
-    action: &mut BoardAction,
     preview: Option<&CardDragPreview>,
     slots: &mut Vec<DragSlot>,
 ) {
@@ -2586,7 +2572,6 @@ fn draw_card_slot(
                         ui,
                         card,
                         prefs,
-                        action,
                         Id::new(("provider-card", &card.id)),
                         payload.clone(),
                     );
@@ -2617,7 +2602,6 @@ fn draw_unavailable_row(
     ui: &mut egui::Ui,
     card: &ProviderCard,
     prefs: &crate::config::BoardPreferences,
-    action: &mut BoardAction,
     preview: Option<&CardDragPreview>,
     slots: &mut Vec<DragSlot>,
 ) {
@@ -2661,19 +2645,10 @@ fn draw_unavailable_row(
                     crate::provider_logos::paint_provider_logo(ui, &card.id, logo);
                     let left = logo.right() + 10.0;
                     let metadata = header_metadata(card);
-                    let star = egui::Rect::from_min_size(
-                        egui::pos2(row.right() - 28.0, row.top()),
-                        egui::vec2(28.0, 28.0),
-                    );
-                    let selected = prefs.primary.as_deref() == Some(&card.id);
-                    if primary_button(ui, star, selected, &card.id) {
-                        action.primary = Some((!selected).then(|| card.id.clone()));
-                        action.changed = true;
-                    }
                     let (status_text, status_color) = status_label(status);
                     let status_width = pill_width(ui, status_text, 68.0);
                     let status_pill = egui::Rect::from_min_size(
-                        egui::pos2(star.left() - 8.0 - status_width, row.top() + 4.0),
+                        egui::pos2(row.right() - status_width, row.top() + 4.0),
                         egui::vec2(status_width, 20.0),
                     );
                     paint_pill(ui.painter(), status_pill, status_text, status_color);
@@ -2779,7 +2754,6 @@ fn draw_card(
     ui: &mut egui::Ui,
     card: &ProviderCard,
     prefs: &crate::config::BoardPreferences,
-    action: &mut BoardAction,
     drag_id: Id,
     payload: String,
 ) {
@@ -2797,16 +2771,7 @@ fn draw_card(
         egui::Rect::from_min_size(header.min + egui::vec2(24.0, 4.0), egui::vec2(32.0, 32.0));
     crate::provider_logos::paint_provider_logo(ui, &card.id, logo);
     let left = logo.right() + 10.0;
-    let star = egui::Rect::from_min_size(
-        egui::pos2(header.right() - 28.0, header.top() + 6.0),
-        egui::vec2(28.0, 28.0),
-    );
-    let selected = prefs.primary.as_deref() == Some(&card.id);
-    if primary_button(ui, star, selected, &card.id) {
-        action.primary = Some((!selected).then(|| card.id.clone()));
-        action.changed = true;
-    }
-    let right = star.left() - 8.0;
+    let right = header.right();
     let name = egui::Rect::from_min_max(
         egui::pos2(left, header.top()),
         egui::pos2(right, header.top() + 21.0),
@@ -3510,69 +3475,6 @@ fn draw_drag_handle_at(
 
 fn paint_drag_dots(painter: &egui::Painter, rect: egui::Rect) {
     Icon::Drag.paint(painter, rect, palette(painter.ctx()).secondary);
-}
-
-fn primary_button(ui: &mut egui::Ui, rect: egui::Rect, selected: bool, provider_id: &str) -> bool {
-    let response = ui.interact(
-        rect,
-        Id::new(("provider-primary", provider_id)),
-        egui::Sense::click(),
-    );
-    let fill = if selected {
-        palette(ui.ctx()).action
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    let stroke = if selected {
-        palette(ui.ctx()).action
-    } else {
-        palette(ui.ctx()).outline.gamma_multiply(0.65)
-    };
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(6), fill);
-    ui.painter().rect_stroke(
-        rect,
-        egui::CornerRadius::same(6),
-        egui::Stroke::new(1.0_f32, stroke),
-        egui::StrokeKind::Inside,
-    );
-    Icon::Primary.paint(
-        ui.painter(),
-        rect,
-        if selected {
-            egui::Color32::WHITE
-        } else {
-            palette(ui.ctx()).secondary
-        },
-    );
-    response.clone().on_hover_text(if selected {
-        "Primary provider"
-    } else {
-        "Make primary"
-    });
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            true,
-            format!(
-                "{} {provider_id}",
-                if selected {
-                    "Clear primary provider"
-                } else {
-                    "Make primary provider"
-                }
-            ),
-        )
-    });
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            egui::CornerRadius::same(6),
-            egui::Stroke::new(1.0_f32, palette(ui.ctx()).blue),
-            egui::StrokeKind::Outside,
-        );
-    }
-    response.clicked()
 }
 
 fn pill_width(ui: &egui::Ui, label: &str, maximum: f32) -> f32 {
@@ -5695,7 +5597,6 @@ mod quota_display_tests {
         let after = local_tray_snapshot(&providers, &shared.read().unwrap());
         assert_eq!(before.description(), "Fixture 75% Remaining");
         assert_eq!(after.description(), "Fixture 25% Used");
-        assert_eq!(before.primary_remaining, after.primary_remaining);
         // A replay through the root also must not notify scheduling.
         apply_board_preferences(&mut shared.write().unwrap(), &action, |next| {
             events.push(next.refresh_secs)
@@ -5714,7 +5615,6 @@ mod quota_display_tests {
             let mut provider = providers[0].clone();
             provider.status = status;
             let snapshot = local_tray_snapshot(&[provider], &shared.read().unwrap());
-            assert_eq!(snapshot.primary_remaining, None);
             assert!(!snapshot.description().contains('%'));
         }
     }

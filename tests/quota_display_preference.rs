@@ -84,7 +84,6 @@ fn invalid_mode_defaults_only_that_field_and_cannot_resurrect_on_save() {
         );
         assert_eq!(board.order, ["codex", "claude"], "{invalid}");
         assert!(board.hidden.contains("cursor"));
-        assert_eq!(board.primary.as_deref(), Some("claude"));
         assert_eq!(board.refresh_secs, 420);
         assert_eq!(store.preferences().window.x, Some(123.0));
         assert!(store.preferences().window.pinned);

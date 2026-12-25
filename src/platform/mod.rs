@@ -39,7 +39,6 @@ pub struct TrayProvider {
 #[derive(Clone, Debug, Default)]
 pub struct TraySnapshot {
     pub providers: Vec<TrayProvider>,
-    pub primary_remaining: Option<f32>,
     pub any_readable: bool,
     pub quota_display_mode: crate::config::QuotaDisplayMode,
 }
@@ -101,7 +100,6 @@ mod quota_display_tests {
             (50.5, "49% Remaining", "51% Used"),
             (99.5, "<1% Remaining", "100% Used"),
         ] {
-            let remaining = 100.0 - used;
             let mut snapshot = TraySnapshot {
                 providers: vec![
                     TrayProvider {
@@ -114,7 +112,6 @@ mod quota_display_tests {
                         ..Default::default()
                     },
                 ],
-                primary_remaining: Some(remaining),
                 any_readable: true,
                 ..Default::default()
             };
@@ -127,7 +124,6 @@ mod quota_display_tests {
                 snapshot.description(),
                 format!("Fixture {expected_used} · resets in 2h\nUnknown unavailable")
             );
-            assert_eq!(snapshot.primary_remaining, Some(remaining));
         }
     }
 
@@ -139,7 +135,6 @@ mod quota_display_tests {
                 used: Some(25.0),
                 reset: Some("Resets soon".into()),
             }],
-            primary_remaining: Some(75.0),
             any_readable: true,
             ..Default::default()
         };
@@ -183,11 +178,11 @@ mod tests {
         let height = cell * sizes.len();
         let mut rgb = vec![0u8; width * height * 3];
         for (row, size) in sizes.into_iter().enumerate() {
-            for (col, level) in levels.into_iter().enumerate() {
+            for (col, _level) in levels.into_iter().enumerate() {
                 for (side, background) in [[28u8; 3], [238u8; 3]].into_iter().enumerate() {
                     let offset_x = (col * 2 + side) * cell;
                     let offset_y = row * cell;
-                    let pixels = ashtray_rgba(size, level);
+                    let pixels = ashtray_rgba(size);
                     for y in 0..cell {
                         for x in 0..cell {
                             let destination = ((offset_y + y) * width + offset_x + x) * 3;

@@ -32,11 +32,6 @@ fn snapshot(board: &SharedBoard, preferences: &BoardPreferences) -> TraySnapshot
             .then(|| card.used())
             .flatten()
     };
-    let primary = preferences
-        .primary
-        .as_ref()
-        .and_then(|id| board.get(id))
-        .or_else(|| board.values().find(|card| used(card).is_some()));
     TraySnapshot {
         providers: board
             .values()
@@ -50,7 +45,6 @@ fn snapshot(board: &SharedBoard, preferences: &BoardPreferences) -> TraySnapshot
             })
             .collect(),
         quota_display_mode: preferences.quota_display_mode,
-        primary_remaining: primary.and_then(used).map(|used| 100.0 - used),
         any_readable: board.values().any(|card| used(card).is_some()),
     }
 }
@@ -560,11 +554,6 @@ mod quota_display_tests {
         );
         let after = snapshot(&board, &preferences);
         assert_eq!(after.description(), "Fixture 25% Used");
-        assert_eq!(after.primary_remaining, Some(75.0));
-        assert_eq!(
-            platform::ashtray_rgba(32, before.primary_remaining),
-            platform::ashtray_rgba(32, after.primary_remaining)
-        );
         assert_eq!(
             board.read().unwrap()["fixture"].meters[0].used_percent,
             25.0
@@ -717,7 +706,6 @@ mod quota_display_tests {
         for status in [Status::Stale, Status::Error, Status::Reconnect] {
             board.write().unwrap().get_mut("fixture").unwrap().status = status;
             let view = snapshot(&board, &preferences);
-            assert_eq!(view.primary_remaining, None);
             assert_eq!(view.providers[0].used, None);
             assert!(!view.description().contains('%'));
         }
