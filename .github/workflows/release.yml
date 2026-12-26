@@ -27,6 +27,10 @@ jobs:
           cache-on-failure: true
           # Do not restore executables linked against a newer Ubuntu glibc.
           prefix-key: ${{ runner.os == 'Linux' && 'v0-rust-ubuntu22' || 'v0-rust' }}
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings
       - run: cargo test --locked
@@ -54,10 +58,79 @@ jobs:
       - name: Verify packaged Windows application icon
         if: runner.os == 'Windows'
         run: python tests/test_windows_application_icon.py dist/token-ashtray-${{ matrix.target }}.zip
+      - name: Build and inspect Linux setup ELF
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          VERSION="${{ steps.version.outputs.value }}"
+          python3 scripts/release_build.py --target ${{ matrix.target }} --bin token-ashtray-setup
+          LINUX_ELF="dist/token-ashtray-setup-${VERSION}-${{ matrix.target }}"
+          python3 scripts/package_linux_setup.py \
+            "target/${{ matrix.target }}/release/token-ashtray-setup" \
+            "target/${{ matrix.target }}/release/token-ashtray" \
+            RELEASE-METRICS.json \
+            "$LINUX_ELF" \
+            --source-sha "$GITHUB_SHA"
+          "$LINUX_ELF" --inspect
+          cp "$LINUX_ELF" "dist/token-ashtray-setup-linux-x86_64"
+          python3 scripts/artifact_descriptor.py "$LINUX_ELF" \
+            --target ${{ matrix.target }} \
+            --version "$VERSION" \
+            --source-sha "$GITHUB_SHA" \
+            --reference-root . \
+            --max-artifact-bytes 67108864 \
+            --max-member-bytes 67108864 \
+            --max-expanded-bytes 134217728 \
+            --max-metadata-bytes 1048576 \
+            > dist/linux-descriptor.json
+      - name: Install Inno Setup 6.5.4
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $installer = Join-Path $env:RUNNER_TEMP "innosetup-6.5.4.exe"
+            Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe" -OutFile $installer
+            $sig = Get-AuthenticodeSignature -LiteralPath $installer
+            if ($sig.Status -ne 'Valid') {
+              throw "Inno Setup installer signature is not valid: $($sig.Status)"
+            }
+            $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/ALLUSERS' -Wait -PassThru
+            if ($proc.ExitCode -ne 0) {
+              throw "Inno Setup installation failed with exit code $($proc.ExitCode)"
+            }
+          }
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            throw "ISCC.exe not found at $iscc"
+          }
+          echo "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
+      - name: Build and inspect Windows setup EXE
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.value }}"
+          python scripts/build_windows_setup.py "dist/token-ashtray-${{ matrix.target }}.zip" --iscc "$env:ISCC_PATH" --output dist
+          $winExe = "dist/token-ashtray-setup-$version-${{ matrix.target }}.exe"
+          Copy-Item -LiteralPath "dist/Token-Ashtray-Setup.exe" -Destination $winExe
+          python scripts/artifact_descriptor.py $winExe `
+            --target ${{ matrix.target }} `
+            --version $version `
+            --source-sha "$env:GITHUB_SHA" `
+            --reference-root . `
+            --payload-zip "dist/token-ashtray-${{ matrix.target }}.zip" `
+            --max-artifact-bytes 67108864 `
+            --max-member-bytes 67108864 `
+            --max-expanded-bytes 134217728 `
+            --max-metadata-bytes 1048576 `
+            | Set-Content -Path "dist/windows-descriptor.json" -NoNewline -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: token-ashtray-${{ matrix.target }}
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/token-ashtray-setup-*
+            dist/Token-Ashtray-Setup.exe
+            dist/*-descriptor.json
           if-no-files-found: error
   draft:
     needs: build
@@ -65,16 +138,54 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: packages
           merge-multiple: true
-      - name: Create and publish release with packages and checksums
+      - name: Sign update manifest and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          TOKEN_ASHTRAY_RELEASE_KEY_HEX: ${{ secrets.TOKEN_ASHTRAY_RELEASE_KEY_HEX }}
+          TOKEN_ASHTRAY_RELEASE_KEY_PEM: ${{ secrets.TOKEN_ASHTRAY_RELEASE_KEY_PEM }}
         run: |
-          (cd packages && sha256sum *.zip > SHA256SUMS)
-          printf '%s\n' "Token Ashtray $RELEASE_TAG for Linux x86_64 and Windows x64. Each ZIP contains the executable, its license, third-party notices and the install guide for its platform. Verify downloads against SHA256SUMS." > release-body.txt
-          gh release create "$RELEASE_TAG" packages/*.zip packages/SHA256SUMS --title "$RELEASE_TAG" --notes-file release-body.txt
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          ASSETS=(packages/*.zip packages/token-ashtray-setup-* packages/Token-Ashtray-Setup.exe)
+          DRAFT_FLAG=(--draft)
+
+          if [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_HEX}" ] || [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_PEM}" ]; then
+            python3 -m pip install --quiet cryptography
+            PREV_SEQ=0
+            for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName --jq '.[].tagName'); do
+              if gh release download "$tag" --pattern token-ashtray-updates.json -O prev-updates.json --clobber 2>/dev/null; then
+                SEQ="$(python3 -c 'import json; print(int(json.load(open("prev-updates.json"))["manifest"]["signed"]["sequence"]))')"
+                if [ "$SEQ" -gt "$PREV_SEQ" ]; then
+                  PREV_SEQ="$SEQ"
+                fi
+                break
+              fi
+            done
+            NEXT_SEQ=$((PREV_SEQ + 1))
+            python3 scripts/sign_update_manifest.py \
+              --version "$VERSION" \
+              --source-sha "$GITHUB_SHA" \
+              --sequence "$NEXT_SEQ" \
+              --linux-descriptor packages/linux-descriptor.json \
+              --windows-descriptor packages/windows-descriptor.json \
+              --output packages/token-ashtray-updates.json
+            ASSETS+=(packages/token-ashtray-updates.json)
+            DRAFT_FLAG=()
+          else
+            echo "::warning::Neither TOKEN_ASHTRAY_RELEASE_KEY_HEX nor TOKEN_ASHTRAY_RELEASE_KEY_PEM is set; creating a draft release without token-ashtray-updates.json so existing clients' update channel is not broken."
+          fi
+
+          SUM_FILES=(*.zip token-ashtray-setup-* Token-Ashtray-Setup.exe)
+          if [ -f token-ashtray-updates.json ]; then
+            SUM_FILES+=(token-ashtray-updates.json)
+          fi
+          (cd packages && sha256sum "${SUM_FILES[@]}" > SHA256SUMS)
+          printf '%s\n' "Token Ashtray $RELEASE_TAG for Linux x86_64 and Windows x64. Includes standalone installers, portable ZIPs, and SHA256SUMS." > release-body.txt
+          gh release create "$RELEASE_TAG" "${ASSETS[@]}" packages/SHA256SUMS "${DRAFT_FLAG[@]}" --title "$RELEASE_TAG" --notes-file release-body.txt
