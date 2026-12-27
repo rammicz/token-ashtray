@@ -87,7 +87,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $installDir = Join-Path $env:RUNNER_TEMP "inno-6.5.4"
+          $iscc = Join-Path $installDir "ISCC.exe"
           if (-not (Test-Path -LiteralPath $iscc)) {
             $installer = Join-Path $env:RUNNER_TEMP "innosetup-6.5.4.exe"
             Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe" -OutFile $installer
@@ -95,7 +96,7 @@ jobs:
             if ($sig.Status -ne 'Valid') {
               throw "Inno Setup installer signature is not valid: $($sig.Status)"
             }
-            $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/ALLUSERS' -Wait -PassThru
+            $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=$installDir" -Wait -PassThru
             if ($proc.ExitCode -ne 0) {
               throw "Inno Setup installation failed with exit code $($proc.ExitCode)"
             }
