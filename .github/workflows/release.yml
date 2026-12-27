@@ -157,7 +157,7 @@ jobs:
           DRAFT_FLAG=(--draft)
 
           if [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_HEX}" ] || [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_PEM}" ]; then
-            python3 -m pip install --quiet cryptography
+            python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet --break-system-packages cryptography
             PREV_SEQ=0
             for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName --jq '.[].tagName'); do
               if gh release download "$tag" --pattern token-ashtray-updates.json -O prev-updates.json --clobber 2>/dev/null; then
@@ -177,15 +177,18 @@ jobs:
               --windows-descriptor packages/windows-descriptor.json \
               --output packages/token-ashtray-updates.json
             ASSETS+=(packages/token-ashtray-updates.json)
-            DRAFT_FLAG=()
+            DRAFT_FLAG=(--latest)
           else
             echo "::warning::Neither TOKEN_ASHTRAY_RELEASE_KEY_HEX nor TOKEN_ASHTRAY_RELEASE_KEY_PEM is set; creating a draft release without token-ashtray-updates.json so existing clients' update channel is not broken."
           fi
 
-          SUM_FILES=(*.zip token-ashtray-setup-* Token-Ashtray-Setup.exe)
-          if [ -f token-ashtray-updates.json ]; then
-            SUM_FILES+=(token-ashtray-updates.json)
-          fi
-          (cd packages && sha256sum "${SUM_FILES[@]}" > SHA256SUMS)
+          (
+            cd packages
+            SUM_FILES=(*.zip token-ashtray-setup-* Token-Ashtray-Setup.exe)
+            if [ -f token-ashtray-updates.json ]; then
+              SUM_FILES+=(token-ashtray-updates.json)
+            fi
+            sha256sum "${SUM_FILES[@]}" > SHA256SUMS
+          )
           printf '%s\n' "Token Ashtray $RELEASE_TAG for Linux x86_64 and Windows x64. Includes standalone installers, portable ZIPs, and SHA256SUMS." > release-body.txt
           gh release create "$RELEASE_TAG" "${ASSETS[@]}" packages/SHA256SUMS "${DRAFT_FLAG[@]}" --title "$RELEASE_TAG" --notes-file release-body.txt
