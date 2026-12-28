@@ -27,10 +27,22 @@ jobs:
           cache-on-failure: true
           # Do not restore executables linked against a newer Ubuntu glibc.
           prefix-key: ${{ runner.os == 'Linux' && 'v0-rust-ubuntu22' || 'v0-rust' }}
-      - name: Determine release version
+      - name: Determine and validate release version
         id: version
         shell: bash
-        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Release tag $GITHUB_REF_NAME is not a strict stable vX.Y.Z tag." >&2
+            exit 1
+          fi
+          CARGO_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "Cargo.toml version ($CARGO_VERSION) does not match tag version ($VERSION)." >&2
+            exit 1
+          fi
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
       - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings
       - run: cargo test --locked
@@ -78,10 +90,10 @@ jobs:
             --version "$VERSION" \
             --source-sha "$GITHUB_SHA" \
             --reference-root . \
-            --max-artifact-bytes 67108864 \
+            --max-artifact-bytes 134217728 \
             --max-member-bytes 67108864 \
             --max-expanded-bytes 134217728 \
-            --max-metadata-bytes 1048576 \
+            --max-metadata-bytes 65536 \
             > dist/linux-descriptor.json
       - name: Install Inno Setup 6.5.4
         if: runner.os == 'Windows'
@@ -119,10 +131,10 @@ jobs:
             --source-sha "$env:GITHUB_SHA" `
             --reference-root . `
             --payload-zip "dist/token-ashtray-${{ matrix.target }}.zip" `
-            --max-artifact-bytes 67108864 `
+            --max-artifact-bytes 134217728 `
             --max-member-bytes 67108864 `
             --max-expanded-bytes 134217728 `
-            --max-metadata-bytes 1048576 `
+            --max-metadata-bytes 65536 `
             | Set-Content -Path "dist/windows-descriptor.json" -NoNewline -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
@@ -155,30 +167,38 @@ jobs:
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
           ASSETS=(packages/*.zip packages/token-ashtray-setup-* packages/Token-Ashtray-Setup.exe)
-          DRAFT_FLAG=(--draft)
+          SIGNED=false
 
           if [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_HEX}" ] || [ -n "${TOKEN_ASHTRAY_RELEASE_KEY_PEM}" ]; then
             python3 -c 'import cryptography' 2>/dev/null || python3 -m pip install --quiet --break-system-packages cryptography
             PREV_SEQ=0
-            for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 20 --json tagName --jq '.[].tagName'); do
+            for tag in $(gh release list --exclude-drafts --exclude-pre-releases --limit 50 --json tagName --jq '.[].tagName'); do
               if gh release download "$tag" --pattern token-ashtray-updates.json -O prev-updates.json --clobber 2>/dev/null; then
                 SEQ="$(python3 -c 'import json; print(int(json.load(open("prev-updates.json"))["manifest"]["signed"]["sequence"]))')"
                 if [ "$SEQ" -gt "$PREV_SEQ" ]; then
                   PREV_SEQ="$SEQ"
                 fi
-                break
               fi
             done
             NEXT_SEQ=$((PREV_SEQ + 1))
+            LINUX_SETUP="packages/token-ashtray-setup-${VERSION}-x86_64-unknown-linux-gnu"
+            WINDOWS_SETUP="packages/token-ashtray-setup-${VERSION}-x86_64-pc-windows-msvc.exe"
             python3 scripts/sign_update_manifest.py \
               --version "$VERSION" \
               --source-sha "$GITHUB_SHA" \
               --sequence "$NEXT_SEQ" \
               --linux-descriptor packages/linux-descriptor.json \
               --windows-descriptor packages/windows-descriptor.json \
+              --linux-setup "$LINUX_SETUP" \
+              --windows-setup "$WINDOWS_SETUP" \
+              --output packages/token-ashtray-updates.json
+            python3 scripts/sign_update_manifest.py \
+              --verify \
+              --linux-setup "$LINUX_SETUP" \
+              --windows-setup "$WINDOWS_SETUP" \
               --output packages/token-ashtray-updates.json
             ASSETS+=(packages/token-ashtray-updates.json)
-            DRAFT_FLAG=(--latest)
+            SIGNED=true
           else
             echo "::warning::Neither TOKEN_ASHTRAY_RELEASE_KEY_HEX nor TOKEN_ASHTRAY_RELEASE_KEY_PEM is set; creating a draft release without token-ashtray-updates.json so existing clients' update channel is not broken."
           fi
@@ -189,7 +209,16 @@ jobs:
             if [ -f token-ashtray-updates.json ]; then
               SUM_FILES+=(token-ashtray-updates.json)
             fi
-            sha256sum "${SUM_FILES[@]}" > SHA256SUMS
+            LC_ALL=C sha256sum "${SUM_FILES[@]}" > SHA256SUMS
           )
           printf '%s\n' "Token Ashtray $RELEASE_TAG for Linux x86_64 and Windows x64. Includes standalone installers, portable ZIPs, and SHA256SUMS." > release-body.txt
-          gh release create "$RELEASE_TAG" "${ASSETS[@]}" packages/SHA256SUMS "${DRAFT_FLAG[@]}" --title "$RELEASE_TAG" --notes-file release-body.txt
+          gh release create "$RELEASE_TAG" "${ASSETS[@]}" packages/SHA256SUMS --draft --title "$RELEASE_TAG" --notes-file release-body.txt
+
+          if [ "$SIGNED" = "true" ]; then
+            ASSET_COUNT="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
+            if [ "$ASSET_COUNT" -ne 8 ]; then
+              echo "Expected 8 release assets in draft before publishing, found $ASSET_COUNT" >&2
+              exit 1
+            fi
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi
