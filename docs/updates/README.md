@@ -1,23 +1,24 @@
 # Optional public updates — release-driven candidate
 
 The owner approved anonymous opt-in updates from canonical
-`rammicz/token-ashtray` GitHub Releases and still holds production keys/approves
+`rammicz/token-ashtray` GitHub Releases and holds production keys/approves
 new releases. The owner's 2026-11-22 clarification rejects recurring
-operator maintenance. The active candidate publishes an
+operator maintenance. The active release pipeline publishes an
 immutable signed manifest with each approved release: no weekly review,
 calendar key renewal, timestamp service or new online signer. Idle months need
-no metadata work. Actions remain disabled and publication stays owner-controlled.
+no metadata work. Automated CI release workflows only trigger on owner-pushed
+`v*` tags.
 
 The [release contract](public-channel-contract.md) defines the single exact
 `releases/latest/download/token-ashtray-updates.json` discovery entry, same-repo
 stable-tag hop and direct/one exact CDN boundary. [G7](../REQUIREMENTS.md#g7-network-scope-and-implementation-status)
 remains default-off; after explicit enable (or a manual **Check for updates**),
-the update client checks/downloads signed releases and applies after Quit. No
+opt-in automatic checks/downloads and applies after Quit. No
 login/token/cookies/telemetry or arbitrary URL is added. Releases starting with
 `v0.3.0` embed the owner's Ed25519 trust root (`src/updates/production-root-v1.json`)
-and publish a signed `token-ashtray-updates.json` manifest; end-to-end N→N+1
-update apply awaits a newer signed release; native Windows update-apply QA
-is not a release gate (owner decision, 9 December 2026).
+and publish a signed `token-ashtray-updates.json` manifest; public-channel
+releases and opt-in auto-updates are live through `v0.7.2`. Native Windows
+update-apply QA is not a release gate (owner decision, 9 December 2026).
 
 The [owner operations](owner-signing-operations.md) separate offline root
 transition authority from ordinary release approval, bind frozen requests and

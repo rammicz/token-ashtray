@@ -2,14 +2,56 @@
 
 The application and native setup code are MIT-licensed; retain `LICENSE` and
 all third-party notices. Packages are published on GitHub Releases in
-`rammicz/token-ashtray`. The maintainer builds and verifies the Linux x86_64
-and Windows x64 packages locally from one clean source SHA, uploads them with a
-`SHA256SUMS` file and, for signed releases starting with `v0.3.0`, the signed
-`token-ashtray-updates.json` manifest to a draft release, and publishes it
-manually. A release without a production signing key carries no update
-manifest, and its builds report that updates are unavailable. Verify the exact
-candidate SHA, embedded notices and package contents before publishing; earlier
-artifact receipts identify only their own bytes.
+`rammicz/token-ashtray`. Stable releases (`vX.Y.Z`) ship 8 files per release:
+two portable ZIPs, two standalone installers (`token-ashtray-setup-linux-x86_64`
+plus its versioned ELF, and `Token-Ashtray-Setup.exe` plus its versioned EXE),
+the signed `token-ashtray-updates.json` manifest (starting with `v0.3.0`), and
+`SHA256SUMS`. A release without a signed update manifest stays a draft so
+existing clients' update channel (`releases/latest/download/token-ashtray-updates.json`)
+is never broken. Verify the exact candidate SHA, embedded notices and package
+contents before releasing; earlier artifact receipts identify only their own bytes.
+
+## Automated CI release (`vX.Y.Z` tag push)
+
+Pushing a `v*` tag triggers [the release workflow](../.github/workflows/release.yml)
+after CI checks pass. To publish a new stable release `X.Y.Z`:
+
+1. Ensure `main` is clean and passes the local validation gates in
+   [CONTRIBUTING.md](../CONTRIBUTING.md#validation).
+2. Update `[package].version` in `Cargo.toml` and the `token-ashtray` entry in
+   `Cargo.lock` to `X.Y.Z`, then verify the lockfile and `THIRD-PARTY.md` match
+   `cargo about generate --locked about.hbs`.
+3. Commit with a GitHub noreply author email, push `main`, and push a
+   lightweight `vX.Y.Z` tag pointing to that commit:
+   ```sh
+   git push origin main vX.Y.Z
+   ```
+
+The release workflow runs on `ubuntu-22.04` (glibc 2.35 baseline) and
+`windows-latest` against the tagged commit SHA:
+
+- Rejects tags outside strict `vX.Y.Z` or where `Cargo.toml` version disagrees.
+- Runs `cargo fmt --check`, `cargo clippy --locked -- -D warnings`,
+  `cargo test --locked`, `tests/test_release_scripts.py`, and deterministic
+  `THIRD-PARTY.md` verification via `cargo-about`.
+- Builds `token-ashtray` (and `token-ashtray-setup` on Linux) via
+  `scripts/release_build.py`, captures startup metrics, packages both ZIPs, and
+  checks the Windows application icon.
+- Builds and inspects the Linux standalone setup ELF (`--inspect`) and builds
+  the Windows Inno Setup `6.5.4` installer via `scripts/build_windows_setup.py`,
+  then produces unsigned candidate descriptors via `scripts/artifact_descriptor.py`.
+- Signs `token-ashtray-updates.json` via `scripts/sign_update_manifest.py`
+  (using repository secret `TOKEN_ASHTRAY_RELEASE_KEY_PEM` or
+  `TOKEN_ASHTRAY_RELEASE_KEY_HEX` and the highest previous release `sequence + 1`),
+  verifies the signed manifest offline against
+  `src/updates/production-root-v1.json` and both setup binaries (`--verify`),
+  writes `SHA256SUMS`, uploads all 8 assets to a draft release, verifies asset
+  count `8`, and promotes the release to `Latest`.
+
+If neither signing secret is configured, the workflow creates a draft release
+without `token-ashtray-updates.json` and logs a warning instead of publishing.
+Manual local builds and signing (see [owner signing operations](updates/owner-signing-operations.md))
+remain the fallback when CI is unavailable or for offline root-key rotations.
 
 ## Build and run from source
 
@@ -28,11 +70,11 @@ Use `--no-tray` for a visible native board or `--autostart` for tray-only startu
 with a visible fallback if tray registration fails. Windows development notes
 cover [build scanning and Cargo output paths](#windows-build-scanning-developers-only).
 
-GitHub Actions are disabled by owner decision as of 2026-10-23. Use the
-[local validation checks](../CONTRIBUTING.md#validation) while they are off. The retained
-workflow defines Windows `x86_64-pc-windows-msvc` and Linux
-`x86_64-unknown-linux-gnu` builds; it will not run until the owner re-enables
-Actions. macOS remains compile-only and is not distributed.
+GitHub Actions runs [CI checks](../.github/workflows/check.yml) on pushes and
+pull requests (`ubuntu-latest`, `windows-latest`, `macos-latest` compile check,
+and `THIRD-PARTY.md` parity) and [release builds](../.github/workflows/release.yml)
+on `v*` tag pushes. Run the [local validation checks](../CONTRIBUTING.md#validation)
+before pushing. macOS remains compile-only and is not distributed.
 The Linux release workflow targets Ubuntu 22.04 to establish glibc 2.35 as the
 runtime baseline when run. Keep that baseline separate from the latest-Ubuntu
 compile checks: a binary linked on Ubuntu 24.04 can require glibc 2.39 and fail
@@ -95,12 +137,11 @@ screenshots, process/build hashes and cleanup evidence. Headless fixture tests
 alone do not establish desktop acceptance. `tests/linux_setup/README.md`
 describes the isolated native acceptance harness.
 
-With Actions disabled, the maintainer prepares and verifies this ELF locally,
-then adds the verified file to the draft release and its SHA-256 to
-`SHA256SUMS`. Users download the ELF from the published release; they need no
-source archive or GitHub account. Publishing remains a separate manual
-maintainer action. The retained Actions workflow packages portable ZIPs only;
-it does not build this ELF.
+For manual local releases or fallback builds, the maintainer prepares and
+verifies this ELF on Ubuntu 22.04, then adds the verified file to the draft
+release and its SHA-256 to `SHA256SUMS`. Users download the ELF from the
+published release; they need no source archive or GitHub account. Local builds
+do not publish anything by themselves.
 
 Take the RSS sample with only the tray visible, no `--ui-child` process
 remaining, and after the first provider cycle. Record both cold tray startup
@@ -112,8 +153,7 @@ headless/fallback measurements do not establish real tray-only footprint.
 The targets are 20 MB on disk and 15 MB tray-only RSS. A recorded measurement is
 not a claim that either target was met.
 
-When Actions are enabled, a `v*` tag triggers the release workflow.
-While they are disabled, a tag push creates no packages or draft release. Each
+A `v*` tag triggers [the release workflow](../.github/workflows/release.yml). Each
 target first checks formatting, Clippy, Rust tests, release-script tests and
 locked, deterministic third-party notice generation before packaging. Packages
 contain only the executable, application license, generated third-party
@@ -141,11 +181,11 @@ This additional artifact embeds the ZIP's fixed payload plus the
 installer engine's license; verify its final hash and native installation
 separately from the ZIP. The Windows guide is embedded in both packages, so guide changes
 require new package hashes; earlier hashes identify only their original source
-SHA and artifact bytes. Actions remain disabled.
+SHA and artifact bytes.
 
-Packages produced by the retained workflow land in a draft release with their
-`SHA256SUMS` and are published the same way. Publishing a tag or release is a
-separate manual maintainer action; local builds do not publish anything.
+Source pushes only run [CI checks](../.github/workflows/check.yml); only a `v*`
+tag triggers automated release packaging, signing and publication (when a
+release signing secret is configured). Local builds never publish automatically.
 
 Native Windows tray, popup, pin, credential-path and autostart checks are
 not a release gate (owner decision, 9 December 2026); the Windows checklist
@@ -269,6 +309,6 @@ were unavailable. Standard OS libraries are accepted; fully static linkage is
 no longer an acceptance requirement.
 
 The earlier GNU Windows compatibility package predates the final dependency
-license changes and is not a release artifact. The retained workflow targets a
-Windows MSVC package for delivery once Actions are re-enabled; its
-native Windows acceptance is not a release gate (owner decision, 9 December 2026).
+license changes and is not a release artifact. The release workflow delivers
+a Windows MSVC package and graphical setup; its native Windows acceptance is
+not a release gate (owner decision, 9 December 2026).

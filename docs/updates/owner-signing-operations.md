@@ -5,9 +5,9 @@
 The owner holds production signing keys and approves new releases. The owner's
 2026-11-22 clarification rejects recurring operator maintenance entirely. The
 former weekly four-role proposal is superseded; its fixtures remain historical.
-This active procedure uses immutable owner-signed release manifests, with no
-calendar renewal, expiring wrapper or online signing service. It preserves G7,
-paused Actions and the [canonical release contract](public-channel-contract.md).
+This active procedure uses immutable signed release manifests, with no
+calendar renewal, expiring wrapper or online signing service. It preserves G7
+and the [canonical release contract](public-channel-contract.md).
 
 Owner approval of a new release remains necessary. Routine discovery, validation,
 download and safe Quit/apply are intended to run automatically after client
@@ -31,14 +31,19 @@ trusted key set; it can authorize malicious releases until a genuine root change
 or manual recovery is accepted. Root-threshold compromise still requires a
 separately verified bootstrap recovery, never network trust-on-first-use.
 
-Generate/hold production material only in the owner's separate protected signing
+Generate/hold root key material only in the owner's separate offline signing
 environment. Keep root key pairs and encrypted backups independently protected,
-with recovery secrets and sensitive locations outside GitHub/session. Preserve
-public bootstrap fingerprints, root transitions and an owner-held monotonic
-release/root ledger with backups. No periodic owner review is required by this
-profile: verify custody/recovery at initial setup or an actual key/loss/compromise
-change. Private keys are never uploaded to GitHub, Actions, developer fixtures,
-requests, issues, logs or this session. No agent fallback custodian is introduced.
+with recovery secrets and sensitive locations outside the repository, issues,
+logs, and agent sessions. Preserve public bootstrap fingerprints, root
+transitions and an owner-held monotonic release/root ledger with backups. No
+periodic owner review is required by this profile: verify custody/recovery at
+initial setup or an actual key/loss/compromise change. For automated tag-push
+releases (`v*`), the 1-of-1 release signing key may be stored in the repository's
+GitHub Actions secret (`TOKEN_ASHTRAY_RELEASE_KEY_PEM` or
+`TOKEN_ASHTRAY_RELEASE_KEY_HEX`) for `scripts/sign_update_manifest.py`; root
+keys are never uploaded to GitHub or Actions, and neither root nor release keys
+are ever placed in repository files, developer fixtures, issues, logs, or agent
+sessions. No agent fallback custodian is introduced.
 
 At a rotation/revocation event, obtain distinct old/new root authorizations,
 verify stale-client catch-up within the contract bounds and retain all intermediate
@@ -89,13 +94,22 @@ Freeze final bytes after all signatures; do not pretty-print after recording the
 bundle digest. There are no snapshot/timestamp parent projections in this profile.
 Existing separately owned signing-request experiments keep their historical scope.
 
-Upload the manifest as `token-ashtray-updates.json` with both approved versioned
-installers in the same draft. Verify the assets and set the intended latest stable
-release when the owner publishes. GitHub [documents the fixed latest-asset suffix](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-the-latest-release).
+For automated CI releases (`.github/workflows/release.yml`), pushing a `vX.Y.Z`
+tag builds both installers, runs `scripts/sign_update_manifest.py` using the
+configured release-key secret, verifies the bundle offline against
+`src/updates/production-root-v1.json` and both setup binaries (`--verify`),
+uploads all 8 assets (ZIPs, setups, manifest, and `SHA256SUMS`) to a draft
+release, checks asset count `8`, and promotes the release to `Latest`. If no
+release-key secret is configured, the workflow stops at an unsigned draft without
+`token-ashtray-updates.json`.
+
+For manual local signing or root rotations, upload the manifest as
+`token-ashtray-updates.json` with both approved versioned installers in the same
+draft, verify the 8 assets, and set the intended latest stable release when the
+owner publishes. GitHub [documents the fixed latest-asset suffix](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases#linking-to-the-latest-release).
 The manifest is immutable within each versioned release; only GitHub's untrusted
 latest designation changes on the next publication. No mutable control release,
-asset replacement or idle-month metadata job is needed. Actions remain disabled;
-source/tag pushes alone do not deliver packages. No upload/publication/settings
+asset replacement or idle-month metadata job is needed. No upload/publication/settings
 action is performed by this document.
 
 ## Client state and admitted freeze risk

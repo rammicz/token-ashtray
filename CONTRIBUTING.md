@@ -10,8 +10,9 @@ the toolchain, platform libraries and release build steps. The patched
 
 ## Validation
 
-GitHub Actions are disabled for now, so run the checks locally. Run the focused
-tests for each change, and run the full set before submitting:
+GitHub Actions run these checks on pushes and pull requests (`check.yml`). Run
+the focused tests locally for each change, and run the full set before
+submitting or tagging a release:
 
 ```sh
 cargo fmt --check
